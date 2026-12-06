@@ -7,12 +7,12 @@
     "url": "https://github.com/Scoheart/x-search-mcp",
     "source": "github"
   },
-  "version": "0.7.0",
+  "version": "0.7.1",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@scoheart/x-search-mcp",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "transport": { "type": "stdio" },
       "environmentVariables": [
         {

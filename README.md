@@ -1,36 +1,101 @@
 # X Search MCP
 
-Search public X posts with Grok, review sources, and watch for new evidence.
+Search public X posts with Grok, review the original sources, and watch for new posts that match a query.
 
 [中文指南](./TOOL.md) · [npm](https://www.npmjs.com/package/@scoheart/x-search-mcp)
 
-## Install
+## Install and choose credentials
 
-Requires Node.js 22.19+ and an MCP 2026-07-28 client.
+Requires **Node.js 22.19 or later** and a client that supports **MCP 2026-07-28**. Use the official npm registry if your default mirror is behind.
 
 ```sh
-npm install -g @scoheart/x-search-mcp
+npm install --global --registry=https://registry.npmjs.org/ @scoheart/x-search-mcp
 ```
 
-Set `XAI_API_KEY_FILE` to a private key file, or run `x-search-mcp auth login` with an eligible Grok subscription.
+- **Grok subscription.** Run `x-search-mcp auth login`, open the device verification link, and approve the code. Run `x-search-mcp auth status` to check the saved login. Set `X_SEARCH_AUTH_MODE=oauth` in the server environment to select subscription access explicitly. Search access depends on your subscription.
+- **xAI API key.** Set `X_SEARCH_AUTH_MODE=api_key` and point `XAI_API_KEY_FILE` to a private file containing the key. You can also supply `XAI_API_KEY` through the server environment. API key calls use metered billing.
 
-## Connect
+The default `auto` mode uses a configured API key first, then a saved Grok login. Run device login on the same machine and under the same OS account that starts the server.
 
-Launch `x-search-mcp` for [stdio clients](./examples/mcp.json). For Codex 0.172.0, use [loopback HTTP](./examples/codex.toml) with `mcp_2026_07_28` enabled.
+## Connect Codex over loopback HTTP
+
+### 1. Start the server
+
+For Grok subscription access on macOS or Linux, run these commands in the terminal that will launch the server.
 
 ```sh
+export X_SEARCH_AUTH_MODE=oauth
 export X_SEARCH_HTTP_TOKEN="$(openssl rand -hex 32)"
 x-search-mcp http --interactive-login
 ```
 
-Shared deployments use the separate `x-search-mcp-hosted` command. [Hosted install and configuration](./docs/multi-user.md)
+On Windows, run the equivalent commands in PowerShell 7.
 
-## Apps and Events
+```powershell
+$env:X_SEARCH_AUTH_MODE = "oauth"
+$env:X_SEARCH_HTTP_TOKEN = [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+x-search-mcp http --interactive-login
+```
 
-- **Apps** previews public posts in square cards. Click a card to open the original.
-- **Events** delivers new post evidence from bounded watches. Start a personal listener with `--events`.
+For API key access, configure the API key environment variables described above, set the HTTP token, and run `x-search-mcp http`.
 
-[Apps and Events guide](./docs/events-and-apps.md)
+The listener defaults to `http://127.0.0.1:8000/mcp`. With `--interactive-login`, a compatible client can ask you to approve Grok device authorization during a search. The MCP bearer token controls access to the listener. Your xAI credentials stay on the server.
+
+### 2. Configure Codex
+
+Add these settings to `~/.codex/config.toml`. If `[features]` already exists, add the flag under the existing table. [Codex config example](./examples/codex.toml)
+
+```toml
+[features]
+mcp_2026_07_28 = true
+
+[mcp_servers.x-search]
+url = "http://127.0.0.1:8000/mcp"
+bearer_token_env_var = "X_SEARCH_HTTP_TOKEN"
+tool_timeout_sec = 120
+```
+
+Start Codex with the same `X_SEARCH_HTTP_TOKEN` in its environment. If you use a second terminal, set it to the server's token there before launching Codex. You can also store a random token in a private file, start the server with `--token-file /absolute/path/to/mcp-token`, and load that file's contents into Codex's environment.
+
+### 3. Test a search
+
+Run `codex mcp list` to check the registration. In a new Codex terminal session, run `/mcp` to check that the server loaded, then try a search.
+
+> Use `x_search` to find recent posts from @SpaceX about Starship. Include the original X post links.
+
+If the MCP endpoint returns HTTP 401, check the bearer token in the Codex process. If `x_search` reports an xAI credential error, run `x-search-mcp auth status` with the server's environment or verify the API key file.
+
+## Connect a stdio client
+
+Use this example with a client that supports MCP 2026-07-28 over stdio and accepts `mcpServers` JSON. Merge the entry into its configuration and reload the client.
+
+```json
+{
+  "mcpServers": {
+    "x-search": {
+      "command": "npx",
+      "args": ["--yes", "--registry=https://registry.npmjs.org/", "@scoheart/x-search-mcp", "--stdio"],
+      "env": {
+        "X_SEARCH_AUTH_MODE": "oauth"
+      }
+    }
+  }
+}
+```
+
+For API key access, change `X_SEARCH_AUTH_MODE` to `api_key` and add `XAI_API_KEY_FILE` to the same environment block.
+
+On Windows, set `command` to `cmd.exe` and use `["/d", "/c", "npx", "--yes", "--registry=https://registry.npmjs.org/", "@scoheart/x-search-mcp", "--stdio"]` for `args`.
+
+## Shared HTTP
+
+Use the separate `x-search-mcp-hosted` command to run a shared deployment with an MCP OAuth issuer and encrypted per-user xAI API key bindings. Add the operator's HTTPS MCP URL to your client and sign in. Open `/settings` with the same identity to bind your xAI API key. [Hosted installation and configuration](./docs/multi-user.md)
+
+## Sources, Apps and Events
+
+- `x_search` supports account and date filters and returns source links. An `unverified` result has insufficient evidence to confirm the search. [Tool reference](./TOOL.md)
+- On clients that support MCP Apps, the server displays public posts as preview cards. Click a card to open the original.
+- To watch for new evidence, add a bounded rule with `x-search-mcp watch add` and start a personal loopback listener with `http --events`. [Apps and Events guide](./docs/events-and-apps.md)
 
 ## Develop
 
