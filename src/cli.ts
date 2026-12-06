@@ -1,21 +1,23 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer, startStdio } from './server.js';
-import { startHttp } from './http-server.js';
+import { startPersonalHttp, startStdio } from './server.js';
 import { loadHttpOptions } from './http-config.js';
+import { manageHttpListener } from './http-cli.js';
 import { loginWithDeviceCode, getAuthStatus, logout } from './auth.js';
 import { executeSearch } from './search.js';
 import { listCallLogs } from './call-log.js';
 import { loadConfig } from './config.js';
+import { searchFailure } from './tool-contract.js';
+import { authModeSchema } from './search-input.js';
 
 export async function runCli(argv = process.argv.slice(2)): Promise<void> {
   const [command, subCommand, ...rest] = argv;
 
   if (command === '--help' || command === '-h' || command === 'help'
     || ((command === 'http' || command === '--http') && argv.slice(1).some(value => value === '--help' || value === '-h'))) {
-    console.log(`Usage: x-search-mcp [--stdio] | http [options] | auth <login|status|logout> | config | search "<query>" | logs
+    console.log(`Usage: x-search-mcp [--stdio] | http [options] | auth <login|status|logout> | watch <add|list|remove> | config | search "<query>" | logs
 
-Default: start the stdio MCP server. Use http (or --http) for native Streamable HTTP.
+MCP 2026-07-28 over stdio or Streamable HTTP.
 
 HTTP options:
   --host <address>          Bind address (default: 127.0.0.1)
@@ -24,39 +26,34 @@ HTTP options:
   --token-file <file>       Private file containing the single-account HTTP bearer token
   --allowed-host <hostname> Allow an additional single-account Host hostname; repeatable, no ports
   --allowed-origin <url>    Allow an exact browser origin; repeatable
-  --multi-user              Require per-user OAuth and encrypted xAI API key bindings
-  --dev-local-key           Use a local wrapping key for multi-user development
+  --interactive-login       Enable Grok elicitation for a personal loopback listener
+  --events                 Serve durable MCP Events polling and run configured watches on loopback
 
 HTTP credentials: X_SEARCH_HTTP_TOKEN or X_SEARCH_HTTP_TOKEN_FILE.
 Other HTTP environment defaults: X_SEARCH_HTTP_HOST, X_SEARCH_HTTP_PORT,
-X_SEARCH_HTTP_PATH, X_SEARCH_HTTP_ALLOWED_HOSTS, X_SEARCH_HTTP_ALLOWED_ORIGINS.
-Multi-user settings use X_SEARCH_MULTI_USER_*; see docs/multi-user.md.`);
+X_SEARCH_HTTP_PATH, X_SEARCH_HTTP_ALLOWED_HOSTS, X_SEARCH_HTTP_ALLOWED_ORIGINS.`);
     return;
   }
 
   if (command === 'http' || command === '--http') {
     const args = argv.slice(1);
-    const service = args.includes('--multi-user')
-      ? await (await import('./multi-user/cli.js')).startMultiUserCli(args.filter(argument => argument !== '--multi-user'))
-      : await startHttp(createServer, loadHttpOptions(args));
-    const stop = () => {
-      void service.close().catch(() => {
-        console.error('Could not shut down the HTTP MCP service cleanly');
-        process.exitCode = 1;
-      }).finally(() => {
-        process.off('SIGINT', stop);
-        process.off('SIGTERM', stop);
-      });
-    };
-    process.on('SIGINT', stop);
-    process.on('SIGTERM', stop);
-    console.error(`x-search-mcp HTTP listening at ${service.url}`);
+    const service = await startPersonalHttp({
+      ...loadHttpOptions(args.filter(argument => argument !== '--interactive-login' && argument !== '--events')),
+      interactiveLogin: args.includes('--interactive-login'),
+      eventsDatabase: args.includes('--events') ? (await import('./watch-store.js')).watchDatabasePath() : undefined,
+    });
+    manageHttpListener(service, 'x-search-mcp');
     return;
   }
 
   // Default: run stdio MCP server
   if (!command || command === '--stdio') {
     await startStdio();
+    return;
+  }
+
+  if (command === 'watch') {
+    (await import('./watch-cli.js')).runWatchCommand(argv.slice(1));
     return;
   }
 
@@ -131,7 +128,7 @@ Multi-user settings use X_SEARCH_MULTI_USER_*; see docs/multi-user.md.`);
       process.exit(1);
     }
 
-    let authMode: any = undefined;
+    let authMode: string | undefined;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--auth' && rest[i + 1]) {
         authMode = rest[i + 1];
@@ -140,19 +137,11 @@ Multi-user settings use X_SEARCH_MULTI_USER_*; see docs/multi-user.md.`);
     }
 
     try {
-      const result = await executeSearch({ query, auth_mode: authMode });
+      const result = await executeSearch({ query }, { authMode: authModeSchema.optional().parse(authMode) });
       console.log(JSON.stringify(result, null, 2));
-    } catch (err: any) {
-      console.error(JSON.stringify({
-        success: false,
-        log_file: err.logFile || null,
-        error: {
-          code: err.code || 'SEARCH_ERROR',
-          message: err.message,
-          status: err.status || null,
-        },
-      }, null, 2));
-      process.exit(1);
+    } catch (error) {
+      console.error(JSON.stringify(searchFailure(error), null, 2));
+      process.exitCode = 1;
     }
     return;
   }

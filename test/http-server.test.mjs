@@ -3,13 +3,12 @@ import { request } from 'node:http';
 import test from 'node:test';
 import { McpServer } from '@modelcontextprotocol/server';
 import * as app from '../dist/src/index.js';
+import { httpHeaders, modern, rpc as mcpRequest } from './mcp-fixture.mjs';
 
 process.env.X_SEARCH_LOG = 'off';
 
 const token = 'local-test-http-access-token-0123456789';
-const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
-  protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'http-test', version: '1.0.0' },
-} };
+const listTools = mcpRequest(1, 'tools/list');
 
 async function start(t, options = {}, factory = app.createServer) {
   assert.equal(typeof app.startHttp, 'function', 'native HTTP startup is missing');
@@ -18,12 +17,11 @@ async function start(t, options = {}, factory = app.createServer) {
   return service;
 }
 
-function call(url, body = initialize, headers = {}) {
-  // node:http deliberately preserves the supplied Host; fetch may replace it.
+function call(url, body = listTools, headers = {}) {
+  // Preserve the supplied Host and connect directly to the test listener.
   return new Promise((resolve, reject) => {
-    const req = request(url, { method: 'POST', headers: {
-      'content-type': 'application/json', accept: 'application/json, text/event-stream',
-      'mcp-protocol-version': '2025-11-25', authorization: `Bearer ${token}`, ...headers,
+    const req = request(url, { agent: false, method: 'POST', headers: {
+      ...httpHeaders(body), authorization: `Bearer ${token}`, ...headers,
     } }, response => {
       const chunks = [];
       response.on('data', chunk => chunks.push(chunk));
@@ -55,14 +53,14 @@ test('HTTP requires a non-empty service credential before binding a listener', a
 test('HTTP rejects missing or wrong authorization before MCP dispatch', async t => {
   const service = await start(t);
   for (const authorization of ['', 'Bearer incorrect', `Basic ${token}`, `Bearer ${token} extra`]) {
-    const response = await call(service.url, initialize, { authorization });
+    const response = await call(service.url, listTools, { authorization });
     assert.equal(response.status, 401);
     assert.match(response.headers.get('www-authenticate'), /^Bearer/);
     assert.equal((await response.text()).includes(token), false);
   }
   const accepted = await call(service.url);
   assert.equal(accepted.status, 200);
-  assert.equal((await rpc(accepted)).result.serverInfo.name, 'x-search-mcp');
+  assert.equal((await rpc(accepted)).result.tools.map(tool => tool.name).join(','), 'x_search');
 });
 
 test('HTTP serves the configured MCP route and constrains request bodies', async t => {
@@ -73,7 +71,7 @@ test('HTTP serves the configured MCP route and constrains request bodies', async
   const accepted = await call(service.url);
   assert.equal(accepted.status, 200);
   await accepted.text();
-  const oversized = await call(service.url, { ...initialize, padding: 'x'.repeat(2048) });
+  const oversized = await call(service.url, { ...listTools, padding: 'x'.repeat(2048) });
   assert.equal(oversized.status, 413);
   await oversized.text();
 });
@@ -82,11 +80,11 @@ test('HTTP blocks untrusted Host and Origin and supports explicit proxy allowlis
   const service = await start(t, { allowedHosts: ['mcp.example.test'], allowedOrigins: ['https://app.example.test'] });
   for (const headers of [{ host: 'attacker.example.test' }, { origin: 'https://attacker.example.test' },
     { origin: 'http://app.example.test' }, { origin: 'https://app.example.test:8443' }]) {
-    const response = await call(service.url, initialize, headers);
+    const response = await call(service.url, listTools, headers);
     assert.equal(response.status, 403);
     await response.text();
   }
-  const accepted = await call(service.url, initialize, { host: 'mcp.example.test', origin: 'https://app.example.test' });
+  const accepted = await call(service.url, listTools, { host: 'mcp.example.test', origin: 'https://app.example.test' });
   assert.equal(accepted.status, 200);
   await accepted.text();
 });
@@ -94,7 +92,7 @@ test('HTTP blocks untrusted Host and Origin and supports explicit proxy allowlis
 test('HTTP can serve concurrent SDK clients without sharing a connected singleton', async t => {
   const service = await start(t);
   const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
-  const clients = [new Client({ name: 'one', version: '1.0.0' }), new Client({ name: 'two', version: '1.0.0' })];
+  const clients = [new Client({ name: 'one', version: '1.0.0' }, modern), new Client({ name: 'two', version: '1.0.0' }, modern)];
   t.after(() => Promise.all(clients.map(client => client.close())));
   await Promise.all(clients.map(client => client.connect(new StreamableHTTPClientTransport(new URL(service.url), {
     requestInit: { headers: { Authorization: `Bearer ${token}` } },
@@ -162,12 +160,12 @@ test('HTTP client disconnect cancels the active tool exchange', async t => {
   const began = new Promise(resolve => { begin = resolve; });
   const aborted = new Promise(resolve => { abort = resolve; });
   const service = await start(t, {}, waitingFactory(begin, abort));
+  const body = mcpRequest(9, 'tools/call', { name: 'wait', arguments: {} });
   const req = request(service.url, { method: 'POST', headers: {
-    'content-type': 'application/json', accept: 'application/json, text/event-stream',
-    'mcp-protocol-version': '2025-11-25', authorization: `Bearer ${token}`,
+    ...httpHeaders(body), authorization: `Bearer ${token}`,
   } });
   req.on('error', () => {});
-  req.end(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'wait', arguments: {} } }));
+  req.end(JSON.stringify(body));
   await beforeDeadline(began);
   req.destroy();
   await beforeDeadline(aborted);
@@ -178,10 +176,19 @@ test('HTTP shutdown aborts active tools and is safe to repeat', async t => {
   const began = new Promise(resolve => { begin = resolve; });
   const aborted = new Promise(resolve => { abort = resolve; });
   const service = await start(t, {}, waitingFactory(begin, abort));
-  const pending = call(service.url, { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'wait', arguments: {} } }).catch(() => null);
+  const pending = call(service.url, mcpRequest(10, 'tools/call', { name: 'wait', arguments: {} })).catch(() => null);
   await beforeDeadline(began);
   await beforeDeadline(service.close());
   await beforeDeadline(aborted);
   await pending;
   await service.close();
+});
+
+test('HTTP rejects initialize from the retired protocol', async t => {
+  const service = await start(t);
+  const body = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+    protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'old-client', version: '1' },
+  } };
+  const response = await call(service.url, body, { 'mcp-protocol-version': '2025-11-25' });
+  assert.equal(typeof (await rpc(response)).error?.code, 'number');
 });

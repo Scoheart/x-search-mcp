@@ -2,15 +2,11 @@
   "mcpServers": {
     "x-search": {
       "command": "npx",
-      "args": [
-        "--yes",
-        "@scoheart/x-search-mcp@0.3.0"
-      ],
+      "args": ["--yes", "@scoheart/x-search-mcp@0.7.0"],
       "env": {
         "X_SEARCH_AUTH_MODE": "auto",
         "X_SEARCH_MODEL": "grok-4.5"
-      },
-      "timeout": 600
+      }
     }
   }
 }

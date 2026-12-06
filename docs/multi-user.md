@@ -19,6 +19,12 @@ flowchart LR
 
 ## 服务端配置
 
+安装构建产物中的 hosted 包。可在源码仓运行 `npm ci` 和 `npm run verify:package -- ./artifacts` 来生成安装包。
+
+```sh
+npm install -g ./artifacts/scoheart-x-search-mcp-hosted-0.7.0.tgz
+```
+
 1. 准备有效的 HTTPS 证书和一个专用主机名。以下用 `https://mcp.example.com/mcp`。MCP 客户端 URL、OAuth resource indicator 和 access token 的 `aud` 必须与此完全一致，包括路径和末尾斜杠。
 2. 选择支持 MCP OAuth 的授权服务器。例如在同一个 WorkOS AuthKit 环境里配置该 resource indicator，按目标客户端启用 CIMD 或 DCR。给设置页另建一个 confidential Connect OAuth 应用，启用 `openid`，回调地址填 `https://mcp.example.com/settings/callback`。后端使用 authorization code、S256、`client_secret_basic` 和签名 ID token。该 ID token 与 MCP access token 必须使用相同的 `iss` 及用户 `sub`。邀请名单填签发方的用户 ID。MCP access token 需要 `client_id`、配置的 scope、有效期，以及唯一且指向此 MCP 的 audience。默认 scope 是 WorkOS 动态客户端支持的 `openid`，可以改成签发方能授予的专用 scope。 [WorkOS MCP 配置](https://workos.com/docs/authkit/mcp) · [WorkOS Connect token claims](https://workos.com/docs/authkit/connect/token-claims)
 3. 为应用准备一个阿里云对称 KMS 主密钥。ECS RAM 角色仅授予指定密钥的 `kms:GenerateDataKey` 和 `kms:Decrypt`，使用 IMDSv2。KMS 默认使用区域 VPC 端点。按所选 KMS 实例配置该网关及访问权限。专属网关使用 `X_SEARCH_MULTI_USER_KMS_ENDPOINT` 指定实例域名，并用 `X_SEARCH_MULTI_USER_KMS_CA_FILE` 指定实例的 CA PEM 文件。检查同机服务能否访问实例元数据。对外托管建议使用专用工作负载和隔离权限。 [KMS 网关和 CA](https://www.alibabacloud.com/help/en/kms/key-management-service/developer-reference/initialize-the-client-1) · [ECS 接入 KMS](https://www.alibabacloud.com/help/en/kms/key-management-service/ecs)
@@ -39,7 +45,7 @@ X_SEARCH_MULTI_USER_KMS_ROLE_NAME=x-search-mcp-kms
 ```
 
 ```sh
-x-search-mcp http --multi-user --port 8000
+x-search-mcp-hosted --port 8000
 ```
 
 生产环境启动命令需要该主机上的 KMS 访问。开发联调可以用 `--dev-local-key` 与 `X_SEARCH_MULTI_USER_DEV_KEY_FILE`，将一个随机生成、由服务用户所有且权限为 `0600` 的 32 字节文件用作本地包装密钥。测试库和生产库分别建立。授权服务器的 discovery、JWKS 和 token 交换走独立直连。xAI API 请求可经现有的 Oracle 出站代理。KMS 通过配置的阿里云端点访问。

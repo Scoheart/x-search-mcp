@@ -2,21 +2,24 @@ export type AuthMode = 'auto' | 'api_key' | 'oauth';
 
 export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 
+export type SearchDetail = 'concise' | 'detailed';
+
 export interface Config {
   authMode: AuthMode;
   authFile: string;
   authDir: string;
   oauthClientId: string;
   model: string;
-  timeoutSeconds: number;
-  retries: number;
+  deadlineMs: number;
+  maxResponseBytes: number;
   maxTurns: number;
   reasoningEffort?: ReasoningEffort;
   apiKey: string | null;
-  logEnabled: boolean;
+  logMode: 'off' | 'metadata' | 'debug';
   logDir: string;
   logKeep: number;
   logMaxBytes: number;
+  logTotalBytes: number;
 }
 
 export interface XSearchInput {
@@ -27,20 +30,7 @@ export interface XSearchInput {
   to_date?: string;
   enable_image_understanding?: boolean;
   enable_video_understanding?: boolean;
-  auth_mode?: AuthMode;
-}
-
-export interface InlineCitation {
-  url: string;
-  title: string | null;
-  start_index: number | null;
-  end_index: number | null;
-}
-
-export interface ServerSideCall {
-  call_id: string | null;
-  name: string | null;
-  arguments: any;
+  detail?: SearchDetail;
 }
 
 export interface CallLogAttempt {
@@ -62,30 +52,8 @@ export interface CallLogEntry {
   request: unknown;
   attempts: CallLogAttempt[];
   outcome: 'success' | 'error';
+  x_search_calls?: number | null;
   error: { code: string; message: string; status: number | null } | null;
-}
-
-export interface XSearchResult {
-  success: boolean;
-  provider: 'xai';
-  tool: 'x_search';
-  model: string;
-  query: string;
-  credential_source: 'api_key' | 'oauth';
-  billing_mode: 'api_metered' | 'subscription_oauth';
-  answer: string;
-  citations: string[];
-  inline_citations: InlineCitation[];
-  has_citations: boolean;
-  degraded: boolean;
-  degraded_reason: string | null;
-  search_execution: 'observed' | 'unreported';
-  server_side_calls: ServerSideCall[];
-  response_status: string;
-  incomplete_details: any;
-  usage: any;
-  warnings: string[];
-  log_file: string | null;
 }
 
 export interface AuthTokens {

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import * as app from '../dist/src/index.js';
+import * as app from '../dist/packages/hosted/src/index.js';
 
 const alice = { issuer: 'https://identity.example.test', subject: 'alice' };
 const bob = { issuer: alice.issuer, subject: 'bob' };

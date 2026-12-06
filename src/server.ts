@@ -1,141 +1,155 @@
 import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import { z } from 'zod';
+import { createDeviceAuthorization } from './device-login.js';
+import { evidenceUri, registerEvidenceApp } from './evidence-app.js';
+import { HttpError } from './http.js';
+import { startHttp, type HttpServerOptions, type RunningHttpServer } from './http-server.js';
 import { executeSearch } from './search.js';
+import { searchInputSchema } from './search-input.js';
+import { searchFailure, searchOutputSchema, searchToolResult } from './tool-contract.js';
 import type { XSearchInput } from './types.js';
 import { version } from './version.js';
 
-const searchInputSchema = {
-  query: z
-    .string()
-    .describe('Search query text, maximum 16000 characters'),
-  allowed_x_handles: z
-    .array(z.string())
-    .max(10)
-    .optional()
-    .describe('Allowed X handles (max 10, without @), mutually exclusive with excluded_x_handles'),
-  excluded_x_handles: z
-    .array(z.string())
-    .max(10)
-    .optional()
-    .describe('Excluded X handles (max 10, without @), mutually exclusive with allowed_x_handles'),
-  from_date: z
-    .string()
-    .optional()
-    .describe('Start date (YYYY-MM-DD), inclusive, real calendar date'),
-  to_date: z
-    .string()
-    .optional()
-    .describe('End date (YYYY-MM-DD), exclusive, real calendar date strictly later than from_date'),
-  enable_image_understanding: z
-    .boolean()
-    .optional()
-    .describe('Enable image understanding for image-containing posts'),
-  enable_video_understanding: z
-    .boolean()
-    .optional()
-    .describe('Enable video understanding for video-containing posts'),
-};
-
-const toolDefinition = {
-  description: 'Search X (formerly Twitter) using the xAI Responses API with account filters and date ranges.',
-  inputSchema: searchInputSchema,
-  annotations: {
-    readOnlyHint: true,
-    destructiveHint: false,
-    idempotentHint: false,
-    openWorldHint: true,
-  },
-};
-
-type SearchHandler = (params: XSearchInput, context: ServerContext) => ReturnType<typeof executeSearch>;
-
-const toolHandler = async (search: SearchHandler, params: XSearchInput, context: ServerContext, settingsUrl?: string) => {
-  try {
-    const result = await search(params, context);
-    return {
-      content: [
-        {
-          type: 'text' as const,
-          text: JSON.stringify(result, null, 2),
-        },
-      ],
-      structuredContent: { ...result },
-    };
-  } catch (err: any) {
-    const errorPayload = {
-      success: false,
-      provider: 'xai',
-      tool: 'x_search',
-      log_file: err.logFile || null,
-      ...(settingsUrl && (err.code === 'XAI_KEY_REQUIRED' || err.code === 'UPSTREAM_AUTH_ERROR')
-        ? { settings_url: settingsUrl } : {}),
-      error: {
-        code: err.code || 'SEARCH_ERROR',
-        message: err.message || 'Search execution failed',
-        status: err.status || null,
-      },
-    };
-
-    return {
-      isError: true,
-      content: [
-        {
-          type: 'text' as const,
-          text: JSON.stringify(errorPayload, null, 2),
-        },
-      ],
-      structuredContent: errorPayload,
-    };
-  }
-};
+type TrackCleanup = (task: Promise<unknown>) => void;
+type SearchHandler = (params: XSearchInput, context: ServerContext, trackCleanup: TrackCleanup) => ReturnType<typeof executeSearch>;
+const personalSearch: SearchHandler = (params, context, trackCleanup) =>
+  executeSearch(params, { signal: context.mcpReq.signal, trackCleanup });
 
 export function createServer(): McpServer {
-  return createSearchServer((params, context) => executeSearch(params, { signal: context.mcpReq.signal }));
+  return createSearchServer(personalSearch);
 }
 
-export function createSearchServer(search: SearchHandler, settingsUrl?: string): McpServer {
-  const instance = new McpServer({ name: 'x-search-mcp', version });
-  const active = new Set<ReturnType<typeof toolHandler>>();
+export function createStdioServer(): McpServer {
+  return createSearchServer(personalSearch, { deviceAuthorization: createDeviceAuthorization(), ownsAuthorization: true });
+}
+
+export async function startPersonalHttp(options: HttpServerOptions & {
+  interactiveLogin?: boolean;
+  eventsDatabase?: string;
+}): Promise<RunningHttpServer> {
+  if (!options.interactiveLogin && !options.eventsDatabase) return startHttp(createServer, options);
+  if (!['127.0.0.1', '::1'].includes(options.host ?? '127.0.0.1')
+    || options.allowedHosts?.length || options.allowedOrigins?.length || options.authentication) {
+    throw new Error('Interactive login and Events require a personal loopback listener with no extra hosts or origins.');
+  }
+
+  // Modern HTTP constructs a fresh MCP server for each round. The listener
+  // owns the continuation, and every round presents the same service credential.
+  const deviceAuthorization = options.interactiveLogin ? createDeviceAuthorization() : undefined;
+  const eventModule = options.eventsDatabase ? await import('./events.js') : undefined;
+  const store = eventModule && new eventModule.WatchStore(options.eventsDatabase!);
+  let service: RunningHttpServer;
+  try {
+    service = await startHttp(() => {
+      const server = createSearchServer(personalSearch, { deviceAuthorization });
+      if (store) eventModule.registerEvents(server, store);
+      return server;
+    }, {
+      ...options,
+      guardRequest: eventModule?.validateEventHeaders ?? options.guardRequest,
+    });
+  } catch (error) {
+    store?.close();
+    throw error;
+  }
+  const stopWatching = store && eventModule.startWatchScheduler(store);
   let closing: Promise<void> | undefined;
-  const definition = settingsUrl ? toolDefinition : {
-    ...toolDefinition,
-    description: 'Search X (formerly Twitter) using xAI responses API with real-time index, account filters, and date ranges. Each call saves a local log of the raw upstream response; the path is returned as log_file.',
-    inputSchema: {
-      ...searchInputSchema,
-      auth_mode: z.enum(['auto', 'api_key', 'oauth']).optional()
-        .describe('Credential selection mode: auto, api_key, or oauth'),
+  return {
+    url: service.url,
+    close() {
+      closing ??= Promise.allSettled([deviceAuthorization?.close(), stopWatching?.(), service.close()]).then(results => {
+        store?.close();
+        const rejected = results.find(result => result.status === 'rejected');
+        if (rejected?.status === 'rejected') throw rejected.reason;
+      });
+      return closing;
     },
   };
-  instance.registerTool('x_search', definition, (params, context) => {
-    if (closing) throw new Error('MCP server is closing');
-    const task = toolHandler(search, params, context, settingsUrl);
+}
+
+export function createManagedSearchServer(search: SearchHandler, settingsUrl: string): McpServer {
+  return createSearchServer(search, { settingsUrl });
+}
+
+function createSearchServer(search: SearchHandler, options: {
+  settingsUrl?: string;
+  deviceAuthorization?: ReturnType<typeof createDeviceAuthorization>;
+  ownsAuthorization?: boolean;
+} = {}): McpServer {
+  const { deviceAuthorization, settingsUrl } = options;
+  const instance = new McpServer({ name: 'x-search-mcp', version }, {
+    supportedProtocolVersions: ['2026-07-28'],
+    inputRequired: { legacyShim: false },
+    requestState: {
+      verify(state) {
+        if (!deviceAuthorization) throw new Error('This server has no Grok sign-in continuation.');
+        return deviceAuthorization.verify(state);
+      },
+    },
+  });
+  registerEvidenceApp(instance);
+  const active = new Set<Promise<unknown>>();
+  let closing: Promise<void> | undefined;
+
+  function trackCleanup(task: Promise<unknown>) {
     active.add(task);
     void task.then(() => { active.delete(task); }, () => { active.delete(task); });
+  }
+
+  async function runSearch(params: XSearchInput, context: ServerContext) {
+    const request = context.mcpReq;
+    const resuming = request.requestState() !== undefined || request.inputResponses !== undefined;
+    const queryKey = JSON.stringify(params);
+    try {
+      if (resuming) {
+        if (!deviceAuthorization) throw new HttpError('INVALID_AUTHORIZATION_STATE', 'This search does not have a pending sign-in.');
+        return searchToolResult(await deviceAuthorization.resume(queryKey, request));
+      }
+      return searchToolResult(await search(params, context, trackCleanup));
+    } catch (error) {
+      if (!resuming && error instanceof HttpError && error.code === 'AUTH_REQUIRED') {
+        try {
+          const next = deviceAuthorization?.begin(queryKey, request);
+          if (next) return 'resultType' in next ? next : searchToolResult(next);
+        } catch (authorizationError) {
+          return searchToolResult(searchFailure(authorizationError));
+        }
+      }
+      return searchToolResult(searchFailure(error, settingsUrl));
+    }
+  }
+
+  instance.registerTool('x_search', {
+    title: 'Search X',
+    description: 'Search public X posts by query, account and date. Returns a bounded answer, canonical sources and usage counts.'
+      + (deviceAuthorization ? ' Can ask the user to sign in to Grok when needed.' : ''),
+    inputSchema: searchInputSchema,
+    outputSchema: searchOutputSchema,
+    _meta: { ui: { resourceUri: evidenceUri } },
+    annotations: { readOnlyHint: !deviceAuthorization, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  }, (params, context) => {
+    if (closing) throw new Error('MCP server is closing.');
+    const task = runSearch(params, context);
+    trackCleanup(task);
     return task;
   });
-  // The modern SDK closes the underlying Server directly; legacy code closes
-  // McpServer. Owning the underlying close covers both entry points.
+
   const closeTransport = instance.server.close.bind(instance.server);
   instance.server.close = () => {
     closing ??= Promise.resolve().then(async () => {
-      await closeTransport();
-      // Cancel queued/search work, but finish any already accepted credential rotation.
-      await Promise.allSettled([...active]);
+      const authorization = options.ownsAuthorization ? deviceAuthorization?.close() : undefined;
+      try {
+        await closeTransport();
+      } finally {
+        while (active.size) await Promise.allSettled(active);
+        await authorization;
+      }
     });
     return closing;
   };
   return instance;
 }
 
-/** @deprecated Create a fresh server with createServer() for each transport. */
-export const server = createServer();
-
-/**
- * Launch stdio server.
- * stdout is strictly reserved for JSON-RPC MCP messages.
- * Diagnostic logs are written to stderr.
- */
 export function startStdio() {
-  return serveStdio(createServer);
+  return serveStdio(createStdioServer, { legacy: 'reject' });
 }

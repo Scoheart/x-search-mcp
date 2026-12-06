@@ -1,197 +1,118 @@
-import { request, EnvHttpProxyAgent } from 'undici';
+import { request, EnvHttpProxyAgent, type Dispatcher } from 'undici';
 import { version } from './version.js';
 
-// Global HTTP proxy agent reading standard environment variables: HTTP_PROXY, HTTPS_PROXY, NO_PROXY
 const proxyAgent = new EnvHttpProxyAgent();
+const maxAuthResponseBytes = 64 * 1024;
 
 export class HttpError extends Error {
-  code: string;
-  status: number | null;
-  data?: any;
-
-  constructor(code: string, message: string, status: number | null = null, data?: any) {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status: number | null = null,
+    readonly data?: unknown,
+    readonly retryAfterMs?: number,
+  ) {
     super(message);
     this.name = 'HttpError';
-    this.code = code;
-    this.status = status;
-    this.data = data;
   }
 }
 
-/**
- * Maps HTTP status code to sanitized local error.
- * Prevents leaking any credentials that might be echoed in raw upstream response bodies.
- */
-export function createSanitizedHttpError(status: number, data?: any): HttpError {
-  if (status === 401) {
-    return new HttpError('UPSTREAM_AUTH_ERROR', 'Authentication failed with upstream xAI API (HTTP 401)', 401, data);
-  }
-  if (status === 403) {
-    return new HttpError(
-      'UPSTREAM_FORBIDDEN',
-      'Access forbidden (HTTP 403). The account may lack required API balance or X Search subscription entitlements.',
-      403,
-      data
-    );
-  }
-  if (status === 404) {
-    return new HttpError('UPSTREAM_NOT_FOUND', 'Requested resource not found on upstream xAI API (HTTP 404)', 404, data);
-  }
-  if (status === 429) {
-    return new HttpError('UPSTREAM_RATE_LIMITED', 'Upstream xAI rate limit exceeded (HTTP 429)', 429, data);
-  }
-  if (status >= 500 && status < 600) {
-    return new HttpError(
-      'UPSTREAM_SERVER_ERROR',
-      `Upstream xAI service encountered a server error (HTTP ${status})`,
-      status,
-      data
-    );
-  }
-  return new HttpError('UPSTREAM_HTTP_ERROR', `Upstream xAI returned HTTP error ${status}`, status, data);
+export function abortError(signal: AbortSignal): HttpError {
+  return signal.reason instanceof HttpError
+    ? signal.reason
+    : new HttpError('CANCELLED', 'The request was cancelled.');
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      return reject(new HttpError('cancelled', 'Request was cancelled by client'));
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
+function parseRetryAfter(value: string | string[] | undefined): number | undefined {
+  if (typeof value !== 'string') return undefined;
+  const header = value.trim();
+  if (/^\d+$/.test(header)) {
+    const ms = Number(header) * 1000;
+    return Number.isSafeInteger(ms) ? ms : undefined;
+  }
+  const date = /^[A-Za-z]{3}, /.test(header) ? Date.parse(header) : NaN;
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
+}
 
-    function onAbort() {
-      clearTimeout(timer);
-      reject(new HttpError('cancelled', 'Request was cancelled by client'));
-    }
-
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
+function httpStatusError(status: number, data: unknown, retryAfterMs?: number): HttpError {
+  switch (status) {
+    case 401: return new HttpError('UPSTREAM_AUTH_ERROR', 'The upstream service rejected authentication.', status, data);
+    case 403: return new HttpError('UPSTREAM_FORBIDDEN', 'The upstream service denied access.', status, data);
+    case 429: return new HttpError('UPSTREAM_RATE_LIMITED', 'The upstream service rate-limited this request.', status, data, retryAfterMs);
+    default:
+      return new HttpError(status >= 500 ? 'UPSTREAM_SERVER_ERROR' : 'UPSTREAM_HTTP_ERROR',
+        `The upstream service returned HTTP ${status}.`, status, data);
+  }
 }
 
 export interface SendHttpOptions {
   url: string;
-  method?: string;
+  method?: Dispatcher.HttpMethod;
   headers?: Record<string, string>;
   body?: string | Buffer | null;
   signal?: AbortSignal;
-  timeoutSeconds?: number;
-  retries?: number;
-  isRefresh?: boolean;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
 }
 
 export interface SendHttpResponse {
   status: number;
-  headers: Record<string, any>;
-  data: any;
+  data: unknown;
 }
 
+async function readBody(response: Dispatcher.ResponseData, limit: number): Promise<string> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  try {
+    const contentLength = response.headers['content-length'];
+    if (Number(contentLength) > limit) {
+      throw new HttpError('UPSTREAM_RESPONSE_TOO_LARGE', 'The upstream response exceeded the byte limit.', response.statusCode);
+    }
+    for await (const chunk of response.body) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += buffer.length;
+      if (bytes > limit) {
+        throw new HttpError('UPSTREAM_RESPONSE_TOO_LARGE', 'The upstream response exceeded the byte limit.', response.statusCode);
+      }
+      chunks.push(buffer);
+    }
+    return Buffer.concat(chunks, bytes).toString('utf8');
+  } finally {
+    response.body.destroy();
+  }
+}
+
+/** Send a single HTTP request, consuming at most the configured number of bytes. */
 export async function sendHttpRequest({
-  url,
-  method = 'GET',
-  headers = {},
-  body = null,
-  signal,
-  timeoutSeconds = 180,
-  retries = 2,
-  isRefresh = false,
+  url, method = 'GET', headers = {}, body = null, signal, timeoutMs, maxResponseBytes = maxAuthResponseBytes,
 }: SendHttpOptions): Promise<SendHttpResponse> {
-  const maxRetries = isRefresh ? 0 : retries;
-  let attempt = 0;
-
-  while (true) {
-    if (signal?.aborted) {
-      throw new HttpError('cancelled', 'Request was cancelled by client');
+  const timeout = timeoutMs === undefined ? undefined : new AbortController();
+  const timer = timeout && setTimeout(
+    () => timeout.abort(new HttpError('TIMEOUT', 'The upstream HTTP exchange timed out.')), timeoutMs,
+  );
+  const requestSignal = signal && timeout ? AbortSignal.any([signal, timeout.signal]) : signal ?? timeout?.signal;
+  try {
+    if (requestSignal?.aborted) throw abortError(requestSignal);
+    const response = await request(url, {
+      method, headers: { 'User-Agent': `x-search-mcp/${version}`, ...headers }, body,
+      dispatcher: proxyAgent, signal: requestSignal,
+    });
+    const text = await readBody(response, maxResponseBytes);
+    const contentType = response.headers['content-type'];
+    let data: unknown = text;
+    if (String(contentType ?? '').includes('application/json') || text.trimStart().startsWith('{')) {
+      try { data = JSON.parse(text); } catch { /* Keep the bounded body for opt-in diagnostics. */ }
     }
-
-    const timeoutController = new AbortController();
-    const timeoutId = setTimeout(() => {
-      timeoutController.abort(new Error('TIMEOUT'));
-    }, timeoutSeconds * 1000);
-
-    const abortHandler = () => {
-      timeoutController.abort(new Error('CANCELLED'));
-    };
-    signal?.addEventListener('abort', abortHandler, { once: true });
-
-    let response: any;
-    let responseText = '';
-    let timedOut = false;
-    let cancelled = false;
-
-    try {
-      response = await request(url, {
-        method: method as any,
-        headers: {
-          'User-Agent': `x-search-mcp/${version}`,
-          ...headers,
-        },
-        body: body as any,
-        dispatcher: proxyAgent,
-        signal: timeoutController.signal,
-      });
-      // Keep the deadline and client cancellation attached through body consumption.
-      responseText = await response.body.text();
-    } catch (err: any) {
-      if (signal?.aborted || err?.message === 'CANCELLED') {
-        cancelled = true;
-      } else if (timeoutController.signal.aborted || err?.name === 'AbortError' || err?.message === 'TIMEOUT') {
-        timedOut = true;
-      }
-
-      clearTimeout(timeoutId);
-      signal?.removeEventListener('abort', abortHandler);
-
-      if (cancelled) {
-        throw new HttpError('cancelled', 'Request was cancelled by client');
-      }
-
-      const isNetworkOrTimeout = timedOut || !err.status;
-      if (isNetworkOrTimeout && attempt < maxRetries) {
-        attempt++;
-        const backoffMs = Math.min(1500 * attempt, 5000);
-        await sleep(backoffMs, signal);
-        continue;
-      }
-
-      if (timedOut) {
-        throw new HttpError('TIMEOUT', `Request timed out after ${timeoutSeconds} seconds`);
-      }
-      throw new HttpError('NETWORK_ERROR', `Network connection error: ${err.message}`);
-    } finally {
-      clearTimeout(timeoutId);
-      signal?.removeEventListener('abort', abortHandler);
-    }
-
     const status = response.statusCode;
-
-    // Retry on 5xx errors if remaining retries
-    if (status >= 500 && status < 600 && attempt < maxRetries) {
-      attempt++;
-      const backoffMs = Math.min(1500 * attempt, 5000);
-      await sleep(backoffMs, signal);
-      continue;
+    if (status < 200 || status >= 300) {
+      throw httpStatusError(status, data, parseRetryAfter(response.headers['retry-after']));
     }
-
-    let parsedData: any = null;
-    const contentType = response.headers['content-type'] || '';
-    if (typeof contentType === 'string' && (contentType.includes('application/json') || responseText.trim().startsWith('{'))) {
-      try {
-        parsedData = JSON.parse(responseText);
-      } catch {
-        // Fallback to text
-      }
-    }
-
-    if (status >= 400) {
-      throw createSanitizedHttpError(status, parsedData ?? responseText);
-    }
-
-    return {
-      status,
-      headers: response.headers,
-      data: parsedData ?? responseText,
-    };
+    return { status, data };
+  } catch (error) {
+    if (requestSignal?.aborted) throw abortError(requestSignal);
+    if (error instanceof HttpError) throw error;
+    throw new HttpError('NETWORK_ERROR', 'The upstream connection ended before a complete response was received.');
+  } finally {
+    clearTimeout(timer);
   }
 }

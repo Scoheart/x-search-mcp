@@ -8,3 +8,5 @@ logs/
 .DS_Store
 .config/
 auth.json
+/dist/
+packages/hosted/dist/

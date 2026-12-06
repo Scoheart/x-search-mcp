@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-const bin = new URL('../bin/x-search-mcp.js', import.meta.url);
+const bin = new URL('../dist/packages/hosted/bin/x-search-mcp-hosted.js', import.meta.url);
 const prefix = 'X_SEARCH_MULTI_USER_';
 
 function invoke(args, vars = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^X_(SEARCH|AI)|^XAI_/.test(name)));
-  return spawnSync(process.execPath, [bin.pathname, 'http', '--multi-user', ...args], {
+  return spawnSync(process.execPath, [bin.pathname, ...args], {
     env: { ...env, ...vars }, encoding: 'utf8', timeout: 3000,
   });
 }
@@ -18,7 +18,7 @@ function invoke(args, vars = {}) {
 test('the managed CLI fails closed and cannot be started with a shared token file', () => {
   const help = invoke(['--help']);
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /--multi-user/);
+  assert.match(help.stdout, /x-search-mcp-hosted/);
   const missing = invoke([], { X_SEARCH_HTTP_TOKEN: 'synthetic-global-token' });
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /X_SEARCH_MULTI_USER_PUBLIC_URL/);
@@ -31,7 +31,7 @@ test('the managed CLI fails closed and cannot be started with a shared token fil
 });
 
 test('managed configuration requires KMS or explicit dev mode and a private OIDC client secret file', async t => {
-  const { loadMultiUserOptions } = await import('../dist/src/multi-user/cli.js');
+  const { loadMultiUserOptions } = await import('../dist/packages/hosted/src/cli.js');
   const dir = await mkdtemp(path.join(tmpdir(), 'x-search-cli-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const secretPath = path.join(dir, 'oidc');

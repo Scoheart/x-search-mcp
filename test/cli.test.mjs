@@ -8,8 +8,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { httpHeaders, modern, rpc } from './mcp-fixture.mjs';
 
-const entry = fileURLToPath(new URL('../bin/x-search-mcp.js', import.meta.url));
+const entry = fileURLToPath(new URL('../dist/bin/x-search-mcp.js', import.meta.url));
 const token = 'cli-test-service-credential-0123456789';
 function environment(extra = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('X_SEARCH_') && !key.startsWith('XAI_')));
@@ -34,6 +35,11 @@ test('CLI rejects malformed HTTP options and missing or empty token files', asyn
     [['--allowed-host', '*'], /host/i], [['--allowed-origin', '*'], /origin/i],
     [['--unknown'], /unknown/i], [['--token-file', empty], /token|credential/i],
     [['--token-file', path.join(directory, 'missing')], /token|file|ENOENT/i],
+    [['--interactive-login', '--host', '0.0.0.0'], /loopback/i],
+    [['--interactive-login', '--allowed-host', 'public.example.com'], /loopback/i],
+    [['--interactive-login', '--allowed-origin', 'https://app.example.com'], /loopback/i],
+    [['--events', '--host', '0.0.0.0'], /loopback/i],
+    [['--multi-user'], /unknown HTTP option/i],
   ];
   for (const [args, expected] of cases) {
     const result = spawnSync(process.execPath, [entry, 'http', ...args], {
@@ -70,16 +76,16 @@ for (const mode of ['http', '--http']) {
       await delay(25);
     }
     assert.ok(endpoint, diagnostic);
+    const body = rpc(1, 'tools/list');
     const response = await fetch(endpoint, { method: 'POST', headers: {
-      'content-type': 'application/json', accept: 'application/json, text/event-stream',
-      authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25',
-    }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) });
+      ...httpHeaders(body), authorization: `Bearer ${token}`,
+    }, body: JSON.stringify(body) });
     assert.equal(response.status, 200);
     const text = await response.text();
     const payload = response.headers.get('content-type')?.includes('text/event-stream')
       ? JSON.parse(text.split('\n').find(line => line.startsWith('data:')).slice(5))
       : JSON.parse(text);
-    assert.equal(payload.result.tools[0].name, 'x_search');
+    assert.deepEqual(payload.result.tools.map(tool => tool.name), ['x_search']);
     child.kill('SIGTERM');
     assert.equal(await Promise.race([exit, delay(2000).then(() => 'timeout')]), 0);
     assert.equal(stdout, '');
@@ -88,10 +94,12 @@ for (const mode of ['http', '--http']) {
 }
 
 for (const args of [[], ['--stdio']]) {
-  test(`CLI ${args.join(' ') || 'default'} retains stdio discovery`, async t => {
-    const client = new Client({ name: 'stdio-regression', version: '1.0.0' });
+  test(`CLI ${args.join(' ') || 'default'} exposes only x_search`, async t => {
+    const client = new Client({ name: 'stdio-regression', version: '1.0.0' }, modern);
     t.after(() => client.close());
     await client.connect(new StdioClientTransport({ command: process.execPath, args: [entry, ...args], env: environment() }));
-    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['x_search']);
+    const tools = (await client.listTools()).tools;
+    assert.deepEqual(tools.map(tool => tool.name), ['x_search']);
+    assert.equal(tools[0].annotations.readOnlyHint, false);
   });
 }

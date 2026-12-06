@@ -1,527 +1,169 @@
-import { sendHttpRequest, HttpError } from './http.js';
+import { setTimeout as delay } from 'node:timers/promises';
+import { abortError, HttpError, sendHttpRequest } from './http.js';
 import { loadConfig } from './config.js';
 import { writeCallLog } from './call-log.js';
-import { getValidOAuthAccessToken, forceRefreshToken } from './auth.js';
-import type {
-  XSearchInput,
-  XSearchResult,
-  InlineCitation,
-  ServerSideCall,
-  AuthMode,
-  CallLogAttempt,
-} from './types.js';
+import { getValidOAuthAccessToken, forceRefreshToken, oauthRequired } from './auth.js';
+import { validateSearchParams } from './search-input.js';
+import { normalizeSearchResponse } from './search-response.js';
+import type { XSearchResult } from './tool-contract.js';
+import type { AuthMode, CallLogAttempt, CallLogEntry } from './types.js';
 
-const XAI_RESPONSES_URL = 'https://api.x.ai/v1/responses';
-const ALLOWED_PARAM_KEYS = new Set([
-  'query',
-  'allowed_x_handles',
-  'excluded_x_handles',
-  'from_date',
-  'to_date',
-  'enable_image_understanding',
-  'enable_video_understanding',
-  'auth_mode',
-]);
+export { validateCalendarDate, validateAndNormalizeHandles, validateSearchParams } from './search-input.js';
 
-const X_SEARCH_INTERNAL_TOOLS = new Set([
-  'x_keyword_search',
-  'x_semantic_search',
-  'x_user_search',
-  'x_thread_fetch',
-]);
-
-function isLeapYear(year: number): boolean {
-  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-}
-
-/**
- * Validate a real calendar date string formatted as YYYY-MM-DD.
- * Prevents JavaScript auto-rollover bugs (e.g. Feb 30 -> Mar 2).
- */
-export function validateCalendarDate(dateStr: string, fieldName: string): { year: number; month: number; day: number } {
-  if (typeof dateStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
-    throw new Error(`Validation error: ${fieldName} must be formatted as YYYY-MM-DD, got: ${dateStr}`);
-  }
-
-  const [yStr, mStr, dStr] = dateStr.split('-');
-  const year = Number.parseInt(yStr, 10);
-  const month = Number.parseInt(mStr, 10);
-  const day = Number.parseInt(dStr, 10);
-
-  if (month < 1 || month > 12) {
-    throw new Error(`Validation error: ${fieldName} has invalid month: ${month}`);
-  }
-
-  const daysInMonth = [
-    31,
-    isLeapYear(year) ? 29 : 28,
-    31,
-    30,
-    31,
-    30,
-    31,
-    31,
-    30,
-    31,
-    30,
-    31,
-  ];
-
-  const maxDays = daysInMonth[month - 1];
-  if (day < 1 || day > maxDays) {
-    throw new Error(`Validation error: ${fieldName} has invalid day ${day} for month ${month} of year ${year}`);
-  }
-
-  return { year, month, day };
-}
-
-/**
- * Normalize and validate X handles.
- * Strips leading '@' and validates length and character set.
- */
-export function validateAndNormalizeHandles(handles: any[], fieldName: string): string[] {
-  if (!Array.isArray(handles)) {
-    throw new Error(`Validation error: ${fieldName} must be an array of strings`);
-  }
-  if (handles.length > 10) {
-    throw new Error(`Validation error: ${fieldName} cannot exceed 10 handles`);
-  }
-
-  return handles.map((h, idx) => {
-    if (typeof h !== 'string') {
-      throw new Error(`Validation error: ${fieldName}[${idx}] must be a string`);
-    }
-    const clean = h.replace(/^@+/, '').trim();
-    if (!/^[A-Za-z0-9_]{1,15}$/.test(clean)) {
-      throw new Error(`Validation error: handle "${h}" in ${fieldName} must be 1-15 characters matching [A-Za-z0-9_]`);
-    }
-    return clean;
-  });
-}
-
-/**
- * Validate all parameters strictly according to specification before resolving credentials.
- */
-export function validateSearchParams(params: Record<string, any>): XSearchInput {
-  if (!params || typeof params !== 'object') {
-    throw new Error('Validation error: parameters must be an object');
-  }
-
-  // Reject unknown fields
-  for (const key of Object.keys(params)) {
-    if (!ALLOWED_PARAM_KEYS.has(key)) {
-      throw new Error(`Validation error: unknown field "${key}" is not allowed`);
-    }
-  }
-
-  // Query validation
-  if (typeof params.query !== 'string') {
-    throw new Error('Validation error: "query" must be a string');
-  }
-  const trimmedQuery = params.query.trim();
-  if (!trimmedQuery) {
-    throw new Error('Validation error: "query" cannot be empty');
-  }
-  if (trimmedQuery.length > 16000) {
-    throw new Error(`Validation error: "query" exceeds maximum length of 16000 characters (got ${trimmedQuery.length})`);
-  }
-
-  // Handle lists validation
-  let allowed: string[] | undefined = undefined;
-  if (params.allowed_x_handles !== undefined) {
-    allowed = validateAndNormalizeHandles(params.allowed_x_handles, 'allowed_x_handles');
-  }
-
-  let excluded: string[] | undefined = undefined;
-  if (params.excluded_x_handles !== undefined) {
-    excluded = validateAndNormalizeHandles(params.excluded_x_handles, 'excluded_x_handles');
-  }
-
-  if (allowed && allowed.length > 0 && excluded && excluded.length > 0) {
-    throw new Error('Validation error: allowed_x_handles and excluded_x_handles cannot both be non-empty');
-  }
-
-  // Date validation
-  if (params.from_date !== undefined) {
-    validateCalendarDate(params.from_date, 'from_date');
-  }
-  if (params.to_date !== undefined) {
-    validateCalendarDate(params.to_date, 'to_date');
-  }
-
-  if (params.from_date && params.to_date) {
-    if (params.from_date >= params.to_date) {
-      throw new Error(`Validation error: from_date (${params.from_date}) must be strictly earlier than to_date (${params.to_date})`);
-    }
-  }
-
-  if (params.from_date) {
-    const todayUtc = new Date().toISOString().slice(0, 10);
-    if (params.from_date > todayUtc) {
-      throw new Error(`Validation error: from_date (${params.from_date}) cannot be later than today UTC (${todayUtc})`);
-    }
-  }
-
-  // Media flags
-  if (params.enable_image_understanding !== undefined && typeof params.enable_image_understanding !== 'boolean') {
-    throw new Error('Validation error: enable_image_understanding must be a boolean');
-  }
-  if (params.enable_video_understanding !== undefined && typeof params.enable_video_understanding !== 'boolean') {
-    throw new Error('Validation error: enable_video_understanding must be a boolean');
-  }
-
-  // Auth mode
-  if (params.auth_mode !== undefined && !['auto', 'api_key', 'oauth'].includes(params.auth_mode)) {
-    throw new Error(`Validation error: auth_mode must be one of 'auto', 'api_key', 'oauth', got: ${params.auth_mode}`);
-  }
-
-  return {
-    query: trimmedQuery,
-    allowed_x_handles: allowed,
-    excluded_x_handles: excluded,
-    from_date: params.from_date,
-    to_date: params.to_date,
-    enable_image_understanding: params.enable_image_understanding,
-    enable_video_understanding: params.enable_video_understanding,
-    auth_mode: params.auth_mode as AuthMode,
-  };
-}
-
-function sanitizeUrls(rawUrls: any[]): string[] {
-  if (!Array.isArray(rawUrls)) return [];
-  const valid: string[] = [];
-  for (const u of rawUrls) {
-    if (typeof u === 'string') {
-      try {
-        const parsed = new URL(u);
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-          valid.push(u);
-        }
-      } catch {
-        // Skip invalid URL
-      }
-    }
-  }
-  return [...new Set(valid)];
-}
+const endpoint = 'https://api.x.ai/v1/responses';
 
 export interface ExecuteSearchOptions {
   signal?: AbortSignal;
+  authMode?: AuthMode;
   resolveApiKey?: () => Promise<string>;
+  trackCleanup?: (task: Promise<unknown>) => void;
 }
 
-/**
- * Execute x_search call against xAI responses API.
- */
-function errorInfo(err: any): { code: string; message: string; status: number | null } {
-  return {
-    code: err?.code || 'SEARCH_ERROR',
-    message: err?.message || 'Search execution failed',
-    status: err?.status ?? null,
-  };
+function logError(error: unknown): NonNullable<CallLogEntry['error']> {
+  return error instanceof HttpError
+    ? { code: error.code, message: error.message, status: error.status }
+    : { code: 'SEARCH_ERROR', message: 'The search could not be completed.', status: null };
 }
 
-function attemptFromError(err: any): CallLogAttempt {
-  return {
-    http_status: err?.status ?? null,
-    raw_response: err instanceof HttpError ? err.data ?? null : null,
-    error: errorInfo(err),
-  };
+function untilAborted<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(abortError(signal));
+    signal.addEventListener('abort', abort, { once: true });
+    task.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    if (signal.aborted) abort();
+  });
 }
 
-export async function executeSearch(rawParams: Record<string, any>, { signal, resolveApiKey }: ExecuteSearchOptions = {}): Promise<XSearchResult> {
+/** One time budget covers key lookup, any credential refresh, rate limiting and response reads. */
+export async function executeSearch(rawParams: unknown, options: ExecuteSearchOptions = {}): Promise<XSearchResult> {
+  const started = performance.now();
+  const params = validateSearchParams(rawParams);
+  const managed = Boolean(options.resolveApiKey);
+  const config = loadConfig({ managed });
   const startedAt = new Date().toISOString();
-  const startedMs = Date.now();
-  const attempts: CallLogAttempt[] = [];
-  let requestBody: Record<string, any> | null = null;
-  let credentialSource: 'api_key' | 'oauth' | null = null;
-  let billingMode: 'api_metered' | 'subscription_oauth' | null = null;
-  let model = '';
-  let query = typeof rawParams?.query === 'string' ? rawParams.query : '';
+  const deadline = started + config.deadlineMs;
+  const budget = new AbortController();
+  const deadlineError = new HttpError('SEARCH_DEADLINE_EXCEEDED', 'The search exceeded its total time budget.');
+  const timer = setTimeout(() => budget.abort(deadlineError), Math.max(0, deadline - performance.now()));
+  const signal = options.signal ? AbortSignal.any([options.signal, budget.signal]) : budget.signal;
 
-  const persist = async (outcome: 'success' | 'error', error: { code: string; message: string; status: number | null } | null) => {
-    if (resolveApiKey) return null;
-    try {
-      const logFile = await writeCallLog({
-        started_at: startedAt,
-        elapsed_ms: Date.now() - startedMs,
-        endpoint: XAI_RESPONSES_URL,
-        model,
-        query,
-        credential_source: credentialSource,
-        billing_mode: billingMode,
-        request: requestBody,
-        attempts,
-        outcome,
-        error,
-      });
-      if (logFile) console.error(`x-search-mcp call_log=${logFile}`);
-      return logFile;
-    } catch (err: any) {
-      console.error(`x-search-mcp call_log_error=${err?.message || 'failed to write call log'}`);
-      return null;
-    }
-  };
-
-  try {
-  // Step 1: Strict parameter validation BEFORE credentials and network
-  const validated = validateSearchParams(rawParams);
-  query = validated.query;
-  const config = loadConfig({ managed: Boolean(resolveApiKey) });
-  model = config.model;
-
-  // Step 2: Credential resolution
-  const effectiveAuthMode = validated.auth_mode || config.authMode;
-  let token: string;
-
-  if (resolveApiKey) {
-    token = await resolveApiKey();
-    if (!token) throw new HttpError('XAI_KEY_REQUIRED', 'Bind your xAI API key in Settings.', 409);
-    credentialSource = 'api_key';
-    billingMode = 'api_metered';
-  } else if (effectiveAuthMode === 'api_key') {
-    if (!config.apiKey) {
-      throw new Error('Credential error: API key is required when auth_mode is "api_key", but neither XAI_API_KEY nor XAI_API_KEY_FILE was provided.');
-    }
-    token = config.apiKey;
-    credentialSource = 'api_key';
-    billingMode = 'api_metered';
-  } else if (effectiveAuthMode === 'oauth') {
-    token = await getValidOAuthAccessToken(signal);
-    credentialSource = 'oauth';
-    billingMode = 'subscription_oauth';
-  } else {
-    // Mode 'auto'
-    if (config.apiKey) {
-      token = config.apiKey;
-      credentialSource = 'api_key';
-      billingMode = 'api_metered';
-    } else {
-      try {
-        token = await getValidOAuthAccessToken(signal);
-        credentialSource = 'oauth';
-        billingMode = 'subscription_oauth';
-      } catch (error) {
-        if (error instanceof HttpError && error.code === 'cancelled') throw error;
-        throw new Error('Credential error: No valid credentials found. Provide XAI_API_KEY or authenticate via "x-search-mcp auth login".');
-      }
-    }
+  function checkBudget() {
+    if (!signal.aborted && performance.now() >= deadline) budget.abort(deadlineError);
+    if (signal.aborted) throw abortError(signal);
   }
 
-  // Step 3: Construct request body
-  const toolConfig: Record<string, any> = {
-    type: 'x_search',
-  };
-  if (validated.allowed_x_handles) toolConfig.allowed_x_handles = validated.allowed_x_handles;
-  if (validated.excluded_x_handles) toolConfig.excluded_x_handles = validated.excluded_x_handles;
-  if (validated.from_date) toolConfig.from_date = validated.from_date;
-  if (validated.to_date) toolConfig.to_date = validated.to_date;
-  if (validated.enable_image_understanding !== undefined) toolConfig.enable_image_understanding = validated.enable_image_understanding;
-  if (validated.enable_video_understanding !== undefined) toolConfig.enable_video_understanding = validated.enable_video_understanding;
-
-  requestBody = {
+  const { query, detail, ...filters } = params;
+  const body = {
     model: config.model,
-    input: [
-      {
-        role: 'user',
-        content: validated.query,
-      },
-    ],
-    tools: [toolConfig],
+    input: [{ role: 'user', content: query }],
+    tools: [{ type: 'x_search', ...filters }],
     store: false,
     max_turns: config.maxTurns,
+    ...(config.reasoningEffort ? { reasoning: { effort: config.reasoningEffort } } : {}),
   };
+  const serialized = JSON.stringify(body);
+  const attempts: CallLogAttempt[] = [];
+  const mode = options.authMode ?? config.authMode;
+  const usesOAuth = !managed && (mode === 'oauth' || (mode === 'auto' && !config.apiKey));
+  const credentialSource = usesOAuth ? 'oauth' : 'api_key';
+  let failure: CallLogEntry['error'] = null;
+  let xSearchCalls: number | null = null;
 
-  if (config.reasoningEffort) {
-    requestBody.reasoning = {
-      effort: config.reasoningEffort,
-    };
+  function waitForCredential(task: Promise<string>): Promise<string> {
+    // A submitted refresh can rotate the token. Let it persist under the lock
+    // while freeing the search caller on timeout or disconnection.
+    options.trackCleanup?.(task);
+    return untilAborted(task, signal);
   }
 
-  // Step 4: Execute HTTP request with single OAuth 401 refresh retry
-  let httpRes: any;
+  async function post(credential: string) {
+    checkBudget();
+    try {
+      const response = await sendHttpRequest({
+        url: endpoint, method: 'POST', body: serialized, signal, maxResponseBytes: config.maxResponseBytes,
+        headers: { Authorization: `Bearer ${credential}`, 'Content-Type': 'application/json' },
+      });
+      attempts.push({ http_status: response.status, raw_response: config.logMode === 'debug' ? response.data : null, error: null });
+      return response;
+    } catch (error) {
+      const info = logError(error);
+      attempts.push({
+        http_status: info.status,
+        raw_response: config.logMode === 'debug' && error instanceof HttpError ? error.data ?? null : null,
+        error: info,
+      });
+      throw error;
+    }
+  }
+
   try {
-    httpRes = await sendHttpRequest({
-      url: XAI_RESPONSES_URL,
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(requestBody),
-      signal,
-      timeoutSeconds: config.timeoutSeconds,
-      // Managed requests must not retry an old key after it has been unbound.
-      retries: resolveApiKey ? 0 : config.retries,
-    });
-  } catch (err: any) {
-    attempts.push(attemptFromError(err));
-    // If OAuth returns HTTP 401, force-refresh token once and retry once
-    if (credentialSource === 'oauth' && err instanceof HttpError && err.status === 401) {
-      const freshToken = await forceRefreshToken(token, signal);
-      try {
-        httpRes = await sendHttpRequest({
-          url: XAI_RESPONSES_URL,
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${freshToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(requestBody),
-          signal,
-          timeoutSeconds: config.timeoutSeconds,
-          retries: 0,
-        });
-      } catch (retryErr: any) {
-        attempts.push(attemptFromError(retryErr));
-        throw retryErr;
-      }
-    } else {
-      throw err;
+    checkBudget();
+    const credential = options.resolveApiKey ? await waitForCredential(options.resolveApiKey())
+      : usesOAuth ? await waitForCredential(getValidOAuthAccessToken(signal))
+      : config.apiKey;
+    if (!credential) {
+      throw managed ? new HttpError('XAI_KEY_REQUIRED', 'Bind an xAI API key in Settings.', 409)
+        : new HttpError('API_KEY_REQUIRED', 'Configure XAI_API_KEY or XAI_API_KEY_FILE.');
     }
-  }
 
-  const rawData = httpRes.data;
-  if (!rawData || typeof rawData !== 'object') {
-    attempts.push({
-      http_status: httpRes.status ?? null,
-      raw_response: rawData ?? null,
-      error: {
-        code: 'SEARCH_ERROR',
-        message: 'Upstream xAI API returned empty or unparseable response data',
-        status: httpRes.status ?? null,
-      },
-    });
-    throw new Error('Upstream xAI API returned empty or unparseable response data');
-  }
-  attempts.push({ http_status: httpRes.status ?? null, raw_response: rawData, error: null });
-
-  // Check for upstream error status
-  if (rawData.status === 'failed' || rawData.error) {
-    const errMsg = (!resolveApiKey && rawData.error?.message) || 'Upstream xAI response status is failed';
-    const upstreamError = new HttpError('UPSTREAM_SERVER_ERROR', errMsg, httpRes.status);
-    attempts[attempts.length - 1].error = errorInfo(upstreamError);
-    throw upstreamError;
-  }
-
-  // Step 5: Extract answer, citations, inline citations, and tool execution details
-  let answerText = '';
-  if (typeof rawData.output_text === 'string' && rawData.output_text.trim()) {
-    answerText = rawData.output_text.trim();
-  }
-
-  const collectedCitations: string[] = [];
-  const inlineCitations: InlineCitation[] = [];
-  const serverSideCalls: ServerSideCall[] = [];
-
-  // Top-level sources or citations
-  if (Array.isArray(rawData.citations)) {
-    collectedCitations.push(...rawData.citations);
-  }
-  if (Array.isArray(rawData.sources)) {
-    collectedCitations.push(...rawData.sources);
-  }
-
-  // Parse output items
-  if (Array.isArray(rawData.output)) {
-    for (const item of rawData.output) {
-      const callId = item.call_id || item.id || '';
-      const toolName = item.name || item.tool_name || '';
-      const isXSearchCall = callId.startsWith('xs_') || X_SEARCH_INTERNAL_TOOLS.has(toolName);
-      if (item.type === 'custom_tool_call' || isXSearchCall) {
-        serverSideCalls.push({
-          call_id: callId || null,
-          name: toolName || null,
-          arguments: item.arguments || item.input || null,
-        });
-      }
-
-      const message = item.message || item;
-      if (message.content) {
-        if (typeof message.content === 'string' && !answerText) {
-          answerText += (answerText ? '\n\n' : '') + message.content.trim();
-        } else if (Array.isArray(message.content)) {
-          for (const block of message.content) {
-            if (!answerText) {
-              const textPiece = block.output_text || block.text;
-              if (typeof textPiece === 'string') {
-                answerText += (answerText ? '\n\n' : '') + textPiece.trim();
-              }
-            }
-
-            if (Array.isArray(block.annotations)) {
-              for (const ann of block.annotations) {
-                if (ann && (ann.type === 'url_citation' || ann.url)) {
-                  const urlStr = ann.url || ann.citation?.url;
-                  if (typeof urlStr === 'string' && (urlStr.startsWith('http://') || urlStr.startsWith('https://'))) {
-                    inlineCitations.push({
-                      url: urlStr,
-                      title: ann.title || ann.citation?.title || null,
-                      start_index: typeof ann.start_index === 'number' ? ann.start_index : null,
-                      end_index: typeof ann.end_index === 'number' ? ann.end_index : null,
-                    });
-                    collectedCitations.push(urlStr);
-                  }
-                }
-              }
-            }
+    let response;
+    try {
+      response = await post(credential);
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      if (usesOAuth && error.status === 401) {
+        const fresh = await waitForCredential(forceRefreshToken(credential, signal));
+        try { response = await post(fresh); } catch (retryError) {
+          if (retryError instanceof HttpError && retryError.status === 401) {
+            throw oauthRequired('xAI rejected the Grok OAuth credential after refresh.', 401);
           }
+          throw retryError;
         }
+      } else if (!managed && error.status === 429 && error.retryAfterMs !== undefined
+        && error.retryAfterMs < deadline - performance.now()) {
+        if (error.retryAfterMs > 0) await delay(error.retryAfterMs, undefined, { signal });
+        response = await post(credential);
+      } else {
+        throw error;
       }
     }
-  }
 
-  const finalCitations = sanitizeUrls(collectedCitations);
-  const hasCitations = finalCitations.length > 0 || inlineCitations.length > 0;
+    const data = response.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new HttpError('INVALID_UPSTREAM_RESPONSE', 'xAI did not return a search response object.', response.status);
+    }
+    const upstream = data as Record<string, unknown>;
+    if (upstream.status === 'failed' || upstream.error) {
+      throw new HttpError('UPSTREAM_SERVER_ERROR', 'xAI reported a failed search.', response.status);
+    }
 
-  const degraded = !hasCitations;
-  const degradedReason = degraded ? 'No source citations returned by upstream x_search' : null;
-
-  if (!answerText && !hasCitations) {
-    throw new Error('Upstream returned no answer and no citations');
-  }
-
-  const searchExecution = serverSideCalls.length > 0 ? 'observed' : 'unreported';
-
-  const warnings: string[] = [];
-  if (credentialSource === 'oauth') {
-    warnings.push('OAuth subscription search availability and quota are determined upstream by xAI; successful login does not guarantee search availability.');
-  }
-  if (degraded) {
-    warnings.push('Result contains no source citations and cannot be treated as grounded search evidence.');
-  }
-
-  const result: XSearchResult = {
-    success: true,
-    provider: 'xai',
-    tool: 'x_search',
-    model: config.model,
-    query: validated.query,
-    credential_source: credentialSource,
-    billing_mode: billingMode,
-    answer: answerText,
-    citations: finalCitations,
-    inline_citations: inlineCitations,
-    has_citations: hasCitations,
-    degraded,
-    degraded_reason: degradedReason,
-    search_execution: searchExecution,
-    server_side_calls: serverSideCalls,
-    response_status: rawData.status || 'completed',
-    incomplete_details: rawData.incomplete_details || null,
-    usage: rawData.usage || null,
-    warnings,
-    log_file: null,
-  };
-  result.log_file = await persist('success', null);
-  if (config.logEnabled && !result.log_file) {
-    result.warnings.push('Call log could not be written.');
-  }
-  return result;
-  } catch (err: any) {
-    const info = errorInfo(err);
-    const logFile = await persist('error', info);
-    if (err && typeof err === 'object') err.logFile = logFile;
-    throw err;
+    const normalized = normalizeSearchResponse(upstream, detail ?? 'concise');
+    if (!normalized.answer && !normalized.sources.length) {
+      throw new HttpError('EMPTY_SEARCH_RESPONSE', 'xAI returned no answer or sources.', response.status);
+    }
+    checkBudget();
+    xSearchCalls = normalized.usage.x_search_calls;
+    return {
+      ...normalized,
+      model: config.model,
+      usage: { ...normalized.usage, requests: attempts.length },
+      elapsed_ms: Math.round(performance.now() - started),
+    };
+  } catch (error) {
+    const cause = signal.aborted ? abortError(signal) : error;
+    failure = logError(cause);
+    throw cause;
+  } finally {
+    clearTimeout(timer);
+    if (config.logMode !== 'off') {
+      const log = writeCallLog({
+        started_at: startedAt,
+        elapsed_ms: Math.round(performance.now() - started),
+        endpoint, model: config.model, query, credential_source: credentialSource,
+        billing_mode: usesOAuth ? 'subscription_oauth' : 'api_metered',
+        request: body, attempts, outcome: failure ? 'error' : 'success', error: failure, x_search_calls: xSearchCalls,
+      }).catch(() => null);
+      options.trackCleanup?.(log);
+    }
   }
 }

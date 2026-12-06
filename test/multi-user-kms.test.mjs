@@ -7,7 +7,7 @@ const KmsClient = require('@alicloud/kms20160120').default;
 const keyId = 'key-fixture';
 
 test('Aliyun KMS requests a 32-byte data key and unwraps it with the same binding context', async t => {
-  const { createAliyunKeyProvider } = await import('../dist/src/multi-user/kms.js');
+  const { createAliyunKeyProvider } = await import('../dist/packages/hosted/src/kms.js');
   const plaintext = Buffer.alloc(32, 7);
   const wrapped = 'synthetic-kms-wrapped';
   let context;
@@ -36,7 +36,7 @@ test('Aliyun KMS requests a 32-byte data key and unwraps it with the same bindin
 });
 
 test('Aliyun KMS failures and unexpected key IDs do not return plaintext or provider error details', async t => {
-  const { createAliyunKeyProvider } = await import('../dist/src/multi-user/kms.js');
+  const { createAliyunKeyProvider } = await import('../dist/packages/hosted/src/kms.js');
   const mock = t.mock.method(KmsClient.prototype, 'generateDataKey', async () => ({
     body: { keyId, ciphertextBlob: 'synthetic-wrapped', plaintext: 'invalid-plaintext' },
   }));

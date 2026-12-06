@@ -26,7 +26,7 @@ test('upstream deadline includes response-body reads after headers arrive', asyn
     const timer = setTimeout(() => response.end('{"ok":true}'), 300);
     response.once('close', () => clearTimeout(timer));
   });
-  await assert.rejects(sendHttpRequest({ url, timeoutSeconds: 0.05, retries: 0 }), error => error.code === 'TIMEOUT');
+  await assert.rejects(sendHttpRequest({ url, timeoutMs: 50 }), error => error.code === 'TIMEOUT');
   assert.equal(headersSent, true);
 });
 
@@ -41,11 +41,11 @@ test('upstream cancellation remains attached during a response-body read', async
     response.once('close', () => clearTimeout(timer));
   });
   const controller = new AbortController();
-  const pending = sendHttpRequest({ url, signal: controller.signal, timeoutSeconds: 2, retries: 0 });
+  const pending = sendHttpRequest({ url, signal: controller.signal, timeoutMs: 2000 });
   await received;
   await delay(20);
   controller.abort();
-  await assert.rejects(pending, error => error.code === 'cancelled');
+  await assert.rejects(pending, error => error.code === 'CANCELLED');
 });
 
 test('upstream plaintext errors retain diagnostic bodies without exposing them as messages', async t => {
@@ -53,10 +53,21 @@ test('upstream plaintext errors retain diagnostic bodies without exposing them a
     response.writeHead(502, { 'content-type': 'text/plain' });
     response.end('private-diagnostic-body');
   });
-  await assert.rejects(sendHttpRequest({ url, retries: 0 }), error => {
+  await assert.rejects(sendHttpRequest({ url }), error => {
     assert.equal(error.status, 502);
     assert.equal(error.data, 'private-diagnostic-body');
     assert.equal(error.message.includes('private-diagnostic-body'), false);
     return true;
   });
+});
+
+test('upstream rejects an oversized chunked body before it finishes', async t => {
+  const url = await upstream(t, (_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.write('x'.repeat(2048));
+    const timer = setTimeout(() => response.end('done'), 100);
+    response.once('close', () => clearTimeout(timer));
+  });
+  await assert.rejects(sendHttpRequest({ url, maxResponseBytes: 1024 }), error =>
+    error.code === 'UPSTREAM_RESPONSE_TOO_LARGE');
 });

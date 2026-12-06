@@ -13,6 +13,7 @@ export interface HttpServerOptions {
   allowedHosts?: string[];
   allowedOrigins?: string[];
   maxRequestBodyBytes?: number;
+  guardRequest?: (request: Request) => Promise<Response | undefined>;
 }
 
 export interface HttpAuthentication {
@@ -109,8 +110,11 @@ export async function startHttp(factory: McpServerFactory, options: HttpServerOp
     void pending.then(() => { creating.delete(pending); }, () => { creating.delete(pending); });
     return pending;
   };
-  const handler = createMcpHandler(ownedFactory, { legacy: 'stateless', maxRequestBodySize: maxBody });
-  const nodeHandler = toNodeHandler(handler, { maxRequestBodySize: maxBody });
+  const handler = createMcpHandler(ownedFactory, { legacy: 'reject', maxRequestBodySize: maxBody });
+  const guard = options.guardRequest;
+  const nodeHandler = toNodeHandler(guard ? {
+    fetch: async (request, context) => await guard(request) ?? handler.fetch(request, context),
+  } : handler, { maxRequestBodySize: maxBody });
   const requests = new Set<Promise<void>>();
 
   async function handleRequest(request: IncomingMessage & { auth?: AuthInfo }, response: ServerResponse) {
@@ -214,8 +218,7 @@ export async function startHttp(factory: McpServerFactory, options: HttpServerOp
         const stopped = new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
         listener.closeAllConnections();
         await Promise.allSettled([...creating]);
-        // The SDK's legacy leg starts per-request teardown without awaiting it.
-        // Drain every owned product as well as the modern handler's exchanges.
+        // Drain owned servers, including accepted credential work, with the HTTP exchanges.
         await Promise.all([handler.close(), ...[...products].map(product => product.close()), stopped]);
         await Promise.allSettled([...requests]);
       })();

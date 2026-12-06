@@ -47,8 +47,8 @@ function parseBoundedInt(val: string | undefined, name: string, min: number, max
   if (val === undefined || val === null || val === '') {
     return defaultVal;
   }
-  const parsed = Number.parseInt(val, 10);
-  if (Number.isNaN(parsed) || parsed < min || parsed > max) {
+  const parsed = Number(val);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
     throw new Error(`Configuration error: ${name} must be an integer between ${min} and ${max}, got: ${val}`);
   }
   return parsed;
@@ -62,12 +62,9 @@ function parseAuthMode(val: string | undefined): AuthMode {
   return mode;
 }
 
-function parseEnabled(val: string | undefined, name: string, defaultVal: boolean): boolean {
-  if (val === undefined || val === null || val === '') return defaultVal;
-  const normalized = val.trim().toLowerCase();
-  if (['1', 'true', 'on', 'yes'].includes(normalized)) return true;
-  if (['0', 'false', 'off', 'no'].includes(normalized)) return false;
-  throw new Error(`Configuration error: ${name} must be on or off, got: ${val}`);
+function parseLogMode(value = 'metadata'): Config['logMode'] {
+  if (value === 'off' || value === 'metadata' || value === 'debug') return value;
+  throw new Error('X_SEARCH_LOG must be off, metadata, or debug.');
 }
 
 function parseReasoningEffort(val: string | undefined): ReasoningEffort | undefined {
@@ -78,6 +75,8 @@ function parseReasoningEffort(val: string | undefined): ReasoningEffort | undefi
   }
   return effort;
 }
+
+export const maxSearchDeadlineMs = 600_000;
 
 export function loadConfig({ managed = false }: { managed?: boolean } = {}): Config {
   const defaultAuthDir = path.join(os.homedir(), '.config', 'x-search-mcp');
@@ -92,16 +91,17 @@ export function loadConfig({ managed = false }: { managed?: boolean } = {}): Con
     authDir: path.dirname(authFile),
     oauthClientId: process.env.XAI_OAUTH_CLIENT_ID || 'b1a00492-073a-47ea-816f-4c329264a828',
     model: process.env.X_SEARCH_MODEL || 'grok-4.5',
-    timeoutSeconds: parseBoundedInt(process.env.X_SEARCH_TIMEOUT_SECONDS, 'X_SEARCH_TIMEOUT_SECONDS', 5, 600, 180),
-    retries: parseBoundedInt(process.env.X_SEARCH_RETRIES, 'X_SEARCH_RETRIES', 0, 3, 2),
+    deadlineMs: parseBoundedInt(process.env.X_SEARCH_DEADLINE_MS, 'X_SEARCH_DEADLINE_MS', 100, maxSearchDeadlineMs, 90_000),
+    maxResponseBytes: parseBoundedInt(process.env.X_SEARCH_MAX_RESPONSE_BYTES, 'X_SEARCH_MAX_RESPONSE_BYTES', 1024, 16_777_216, 2_097_152),
     maxTurns: parseBoundedInt(process.env.X_SEARCH_MAX_TURNS, 'X_SEARCH_MAX_TURNS', 1, 20, 4),
     reasoningEffort: parseReasoningEffort(process.env.X_SEARCH_REASONING_EFFORT),
     apiKey: managed ? null : getApiKey(),
-    logEnabled: !managed && parseEnabled(process.env.X_SEARCH_LOG, 'X_SEARCH_LOG', true),
+    logMode: managed ? 'off' : parseLogMode(process.env.X_SEARCH_LOG),
     logDir: process.env.X_SEARCH_LOG_DIR
       ? path.resolve(process.env.X_SEARCH_LOG_DIR)
       : path.join(defaultAuthDir, 'logs'),
-    logKeep: parseBoundedInt(process.env.X_SEARCH_LOG_KEEP, 'X_SEARCH_LOG_KEEP', 0, 10000, 100),
-    logMaxBytes: parseBoundedInt(process.env.X_SEARCH_LOG_MAX_BYTES, 'X_SEARCH_LOG_MAX_BYTES', 4096, 33554432, 8388608),
+    logKeep: parseBoundedInt(process.env.X_SEARCH_LOG_KEEP, 'X_SEARCH_LOG_KEEP', 1, 10000, 100),
+    logMaxBytes: parseBoundedInt(process.env.X_SEARCH_LOG_MAX_BYTES, 'X_SEARCH_LOG_MAX_BYTES', 4096, 1_048_576, 65_536),
+    logTotalBytes: parseBoundedInt(process.env.X_SEARCH_LOG_TOTAL_BYTES, 'X_SEARCH_LOG_TOTAL_BYTES', 65_536, 268_435_456, 33_554_432),
   };
 }

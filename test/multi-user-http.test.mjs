@@ -2,14 +2,22 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { httpHeaders, modern, rpc } from './mcp-fixture.mjs';
 import test from 'node:test';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { EnvHttpProxyAgent, MockAgent } from 'undici';
-import * as app from '../dist/src/index.js';
-import { fetchIdentity } from '../dist/src/multi-user/identity.js';
+const installedRoot = process.env.X_SEARCH_HOSTED_TEST_ROOT;
+const entry = installedRoot
+  ? pathToFileURL(path.join(installedRoot, 'dist/packages/hosted/src/index.js'))
+  : new URL('../dist/packages/hosted/src/index.js', import.meta.url);
+const requireHosted = createRequire(entry);
+const { exportJWK, generateKeyPair, SignJWT } = requireHosted('jose');
+const { EnvHttpProxyAgent, MockAgent } = requireHosted('undici');
+const app = await import(entry);
+const { fetchIdentity } = await import(new URL('identity.js', entry));
 
 const issuer = 'https://issuer.example.test';
 const publicUrl = 'https://mcp.example.test/mcp';
@@ -54,7 +62,6 @@ async function setup(t) {
   process.env.XAI_API_KEY = 'xai-synthetic-global-fallback-must-never-be-used';
   process.env.X_SEARCH_LOG = 'on';
   process.env.X_SEARCH_LOG_DIR = path.join(dir, 'logs');
-  process.env.X_SEARCH_RETRIES = '2';
   const agent = new MockAgent();
   agent.disableNetConnect();
   const dispatch = EnvHttpProxyAgent.prototype.dispatch;
@@ -64,7 +71,7 @@ async function setup(t) {
     await service?.close();
     store.close();
     EnvHttpProxyAgent.prototype.dispatch = dispatch;
-    for (const key of ['XAI_API_KEY', 'X_SEARCH_LOG', 'X_SEARCH_LOG_DIR', 'X_SEARCH_RETRIES']) {
+    for (const key of ['XAI_API_KEY', 'X_SEARCH_LOG', 'X_SEARCH_LOG_DIR']) {
       if (key in old) process.env[key] = old[key];
       else delete process.env[key];
     }
@@ -112,10 +119,10 @@ async function setup(t) {
 }
 
 function discovery(url, jwt, extra = {}) {
+  const body = rpc(1, 'tools/list');
   return fetch(url, { method: 'POST', headers: {
-    authorization: jwt ? `Bearer ${jwt}` : '', 'content-type': 'application/json',
-    accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-11-25', ...extra,
-  }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+    ...httpHeaders(body), authorization: jwt ? `Bearer ${jwt}` : '', ...extra,
+  }, body: JSON.stringify(body) });
 }
 
 test('public metadata identifies the resource and each HTTP request requires a valid invited subject', async t => {
@@ -151,7 +158,7 @@ test('two HTTP MCP clients use only their own xAI key and an unbound user never 
   await Promise.all([store.bind({ issuer, subject: 'alice' }, aliceKey), store.bind({ issuer, subject: 'bob' }, bobKey)]);
   const users = ['alice', 'bob'];
   const connections = await Promise.all(users.map(async (user, index) => {
-    const client = new Client({ name: user, version: '1' }, index === 1 ? { versionNegotiation: { mode: { pin: '2026-07-28' } } } : undefined);
+    const client = new Client({ name: user, version: '1' }, modern);
     t.after(() => client.close());
     await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: {
       headers: { Authorization: `Bearer ${await token(user)}`, 'x-user-id': users[1-index] },
@@ -171,7 +178,6 @@ test('two HTTP MCP clients use only their own xAI key and an unbound user never 
   for (let i = 0; i < users.length; i++) {
     assert.equal(results[i].isError, undefined, JSON.stringify(results[i]));
     assert.equal(results[i].structuredContent.answer, `result for ${users[i]}`);
-    assert.equal(results[i].structuredContent.log_file, null);
     for (const secret of [aliceKey, bobKey]) assert.equal(JSON.stringify(results[i]).includes(secret), false);
   }
   pool.intercept({ path: '/v1/responses', method: 'POST', headers: { authorization: `Bearer ${aliceKey}` } }).reply(200, {
@@ -193,7 +199,7 @@ test('two HTTP MCP clients use only their own xAI key and an unbound user never 
   const denied = await connections[1].callTool({ name: 'x_search', arguments: { query: 'after unbinding' } });
   assert.equal(denied.isError, true);
   assert.equal(denied.structuredContent.error.code, 'XAI_KEY_REQUIRED');
-  assert.equal(denied.structuredContent.settings_url, 'https://mcp.example.test/settings');
+  assert.deepEqual(denied.structuredContent.action, { type: 'bind_key', url: 'https://mcp.example.test/settings' });
   assert.equal((await readdir(dir)).includes('logs'), false);
 });
 

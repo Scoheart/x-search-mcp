@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from './config.js';
-import type { CallLogEntry, CallLogAttempt } from './types.js';
+import type { CallLogEntry } from './types.js';
 
 const SENSITIVE_KEYS = new Set([
   'authorization',
@@ -21,13 +21,21 @@ const SENSITIVE_KEYS = new Set([
 const BEARER = /Bearer\s+[A-Za-z0-9._~+/-]+=*/gi;
 const XAI_KEY = /xai-[A-Za-z0-9_-]{16,}/g;
 
+function redactText(value: string): string {
+  return value.replace(BEARER, 'Bearer [redacted]').replace(XAI_KEY, 'xai-[redacted]');
+}
+
+function redactLogError(error: CallLogEntry['error']): CallLogEntry['error'] {
+  return error && { code: redactText(error.code), message: redactText(error.message), status: error.status };
+}
+
 /**
  * Remove credential-shaped values before a call log is written.
  * Post text is preserved; only known secret keys and token formats are replaced.
  */
 export function redactForLog(value: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof value === 'string') {
-    return value.replace(BEARER, 'Bearer [redacted]').replace(XAI_KEY, 'xai-[redacted]');
+    return redactText(value);
   }
   if (value === null || typeof value !== 'object') {
     return value;
@@ -39,7 +47,7 @@ export function redactForLog(value: unknown, seen = new WeakSet<object>()): unkn
   if (Array.isArray(value)) {
     return value.map((item) => redactForLog(item, seen));
   }
-  const output: Record<string, unknown> = {};
+  const output: Record<string, unknown> = Object.create(null);
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
     output[key] = SENSITIVE_KEYS.has(key.toLowerCase()) ? '[redacted]' : redactForLog(item, seen);
   }
@@ -69,54 +77,81 @@ function stamp(): string {
   return new Date().toISOString().replace(/[-:]/g, '').replace('.', '');
 }
 
-async function pruneCallLogs(dir: string, keep: number): Promise<void> {
-  if (keep <= 0) return;
-  const names = (await fs.promises.readdir(dir)).filter((name) => /^call-.*\.json$/.test(name));
-  if (names.length <= keep) return;
-  const ranked = await Promise.all(names.map(async (name) => {
-    const full = path.join(dir, name);
-    const stat = await fs.promises.stat(full);
-    return { full, mtime: stat.mtimeMs };
+async function callLogPaths(dir: string): Promise<string[]> {
+  try {
+    const names = await fs.promises.readdir(dir);
+    return names.filter(name => /^call-.*\.json$/.test(name)).map(name => path.join(dir, name));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+async function recentCallLogFiles(paths: string[]) {
+  const files = await Promise.all(paths.map(async file => {
+    try {
+      const stat = await fs.promises.lstat(file);
+      return stat.isFile() ? { file, bytes: stat.size, mtimeMs: stat.mtimeMs } : null;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
   }));
-  ranked.sort((left, right) => right.mtime - left.mtime);
-  await Promise.all(ranked.slice(keep).map((item) => fs.promises.rm(item.full, { force: true })));
+  return files.filter(file => file !== null).sort((left, right) => right.mtimeMs - left.mtimeMs);
+}
+
+async function pruneCallLogs(dir: string, keep: number, totalBytes: number): Promise<void> {
+  const ranked = await recentCallLogFiles(await callLogPaths(dir));
+  let bytes = 0;
+  let count = 0;
+  const expired: string[] = [];
+  for (const item of ranked) {
+    if (count < keep && bytes + item.bytes <= totalBytes) {
+      bytes += item.bytes;
+      count++;
+    } else {
+      expired.push(item.file);
+    }
+  }
+  await Promise.all(expired.map(file => fs.promises.rm(file, { force: true })));
 }
 
 /**
- * Persist one search call, including the raw upstream body.
+ * Persist search timings and counts. Capture request and upstream bodies in debug mode.
  * Returns the log path, or null when logging is disabled or the write fails.
  * A write failure must not replace the original search error.
  */
 export async function writeCallLog(entry: CallLogEntry): Promise<string | null> {
   const config = loadConfig();
-  if (!config.logEnabled) return null;
-
-  const redactedAttempts: CallLogAttempt[] = entry.attempts.map((attempt) => {
-    const bounded = boundForLog(redactForLog(attempt.raw_response), config.logMaxBytes);
-    return {
-      ...attempt,
-      raw_response: bounded.value,
-      raw_response_truncated: bounded.truncated,
-      raw_response_bytes: bounded.bytes,
-    };
-  });
+  if (config.logMode === 'off') return null;
   const record = {
-    schema_version: 1 as const,
+    schema_version: 2 as const,
     id: `call-${stamp()}-${crypto.randomBytes(3).toString('hex')}`,
     started_at: entry.started_at,
     completed_at: new Date().toISOString(),
     elapsed_ms: entry.elapsed_ms,
     endpoint: entry.endpoint,
     model: entry.model,
-    query: entry.query,
     credential_source: entry.credential_source,
     billing_mode: entry.billing_mode,
-    request: redactForLog(entry.request),
-    attempts: redactedAttempts,
-    raw_response: redactedAttempts.length > 0 ? redactedAttempts[redactedAttempts.length - 1].raw_response : null,
+    requests: entry.attempts.length,
+    x_search_calls: entry.x_search_calls ?? null,
+    attempts: entry.attempts.map(attempt => ({
+      http_status: attempt.http_status, error: redactLogError(attempt.error),
+    })),
     outcome: entry.outcome,
-    error: entry.error,
+    error: redactLogError(entry.error),
   };
+  let serialized = JSON.stringify(record);
+  if (config.logMode === 'debug') {
+    const debug = {
+      query: redactText(entry.query),
+      request: redactForLog(entry.request),
+      responses: entry.attempts.map(attempt => boundForLog(redactForLog(attempt.raw_response), config.logMaxBytes)),
+    };
+    const bounded = boundForLog(debug, Math.min(config.logMaxBytes, config.logTotalBytes / 4));
+    serialized = JSON.stringify({ ...record, debug: bounded.value });
+  }
 
   const dir = config.logDir;
   const filename = `${record.id}.json`;
@@ -124,39 +159,34 @@ export async function writeCallLog(entry: CallLogEntry): Promise<string | null> 
   const temporary = path.join(dir, `.${filename}.${process.pid}.tmp`);
   try {
     await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
-    await fs.promises.chmod(dir, 0o700);
-    await fs.promises.writeFile(temporary, JSON.stringify(record, null, 2), { mode: 0o600 });
+    await fs.promises.writeFile(temporary, serialized, { mode: 0o600 });
     await fs.promises.chmod(temporary, 0o600);
     await fs.promises.rename(temporary, destination);
-    await fs.promises.chmod(destination, 0o600);
-    await pruneCallLogs(dir, config.logKeep);
-    return destination;
-  } catch (err: any) {
-    console.error(`x-search-mcp call_log_error=${err?.message || 'failed to write call log'}`);
+  } catch (error) {
+    const message = error instanceof Error ? redactText(error.message) : 'failed to write call log';
+    console.error(`x-search-mcp call_log_error=${message}`);
     await fs.promises.rm(temporary, { force: true }).catch(() => undefined);
     return null;
   }
+  try {
+    await pruneCallLogs(dir, config.logKeep, config.logTotalBytes);
+  } catch (error) {
+    const message = error instanceof Error ? redactText(error.message) : 'failed to prune call logs';
+    console.error(`x-search-mcp call_log_prune_error=${message}`);
+  }
+  return destination;
 }
 
-export async function listCallLogs(limit = 20): Promise<{ enabled: boolean; directory: string; keep: number; files: Array<{ file: string; bytes: number; mtime: string }> }> {
+export async function listCallLogs(limit = 20) {
   const config = loadConfig();
   const bounded = Math.max(1, Math.min(limit, 100));
-  let names: string[] = [];
-  try {
-    names = (await fs.promises.readdir(config.logDir)).filter((name) => /^call-.*\.json$/.test(name));
-  } catch (err: any) {
-    if (err?.code !== 'ENOENT') throw err;
-  }
-  const ranked = await Promise.all(names.map(async (name) => {
-    const full = path.join(config.logDir, name);
-    const stat = await fs.promises.stat(full);
-    return { file: full, bytes: stat.size, mtimeMs: stat.mtimeMs, mtime: stat.mtime.toISOString() };
-  }));
-  ranked.sort((left, right) => right.mtimeMs - left.mtimeMs);
+  const ranked = await recentCallLogFiles(await callLogPaths(config.logDir));
   return {
-    enabled: config.logEnabled,
+    mode: config.logMode,
     directory: config.logDir,
     keep: config.logKeep,
-    files: ranked.slice(0, bounded).map(({ file, bytes, mtime }) => ({ file, bytes, mtime })),
+    total_bytes_limit: config.logTotalBytes,
+    files: ranked.slice(0, bounded).map(({ file, bytes, mtimeMs }) =>
+      ({ file, bytes, mtime: new Date(mtimeMs).toISOString() })),
   };
 }

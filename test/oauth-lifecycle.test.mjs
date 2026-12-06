@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import fs from 'node:fs';
+import { chmod, mkdtemp, readdir, writeFile, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
+import { httpHeaders, rpc } from './mcp-fixture.mjs';
 import test from 'node:test';
 import lockfile from 'proper-lockfile';
 import { EnvHttpProxyAgent, MockAgent } from 'undici';
@@ -73,12 +75,12 @@ async function fixture(t) {
 }
 
 function query(service, signal) {
+  const body = rpc(9, 'tools/call', {
+    name: 'x_search', arguments: { query: 'synthetic lifecycle check' },
+  });
   return fetch(service.url, { method: 'POST', signal, headers: {
-    authorization: `Bearer ${serviceToken}`, 'content-type': 'application/json',
-    accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-11-25',
-  }, body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: {
-    name: 'x_search', arguments: { query: 'synthetic lifecycle check', auth_mode: 'oauth' },
-  } }) }).then(response => response.text()).catch(() => null);
+    ...httpHeaders(body), authorization: `Bearer ${serviceToken}`,
+  }, body: JSON.stringify(body) }).then(response => response.text()).catch(() => null);
 }
 
 test('real x_search shutdown cancels queued OAuth lock work before it can refresh later', async t => {
@@ -123,4 +125,97 @@ test('real x_search shutdown waits for an accepted token rotation to be saved at
   assert.equal(saved.tokens.refresh_token, 'synthetic-rotated-refresh');
   await state.waitForIdle();
   await pending;
+});
+
+test('OAuth rotation keeps a configured parent directory mode and a private credential file', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const state = await fixture(t);
+  const directory = path.dirname(state.file);
+  await chmod(directory, 0o755);
+  state.agent.get('https://auth.x.ai').intercept({ method: 'POST', path: '/oauth2/token' }).reply(200, {
+    access_token: 'synthetic-rotated-access',
+    refresh_token: 'synthetic-rotated-refresh',
+    expires_in: 3600,
+  });
+  assert.equal(await app.getValidOAuthAccessToken(), 'synthetic-rotated-access');
+  assert.equal((await stat(directory)).mode & 0o777, 0o755);
+  assert.equal((await stat(state.file)).mode & 0o777, 0o600);
+});
+
+test('HTTP returns the search deadline while an accepted rotation can still finish', async t => {
+  const state = await fixture(t);
+  const previous = process.env.X_SEARCH_DEADLINE_MS;
+  process.env.X_SEARCH_DEADLINE_MS = '250';
+  t.after(() => {
+    if (previous === undefined) delete process.env.X_SEARCH_DEADLINE_MS;
+    else process.env.X_SEARCH_DEADLINE_MS = previous;
+  });
+  const accepted = deferred(), reply = deferred();
+  state.gates.push(reply);
+  state.agent.get('https://auth.x.ai').intercept({ method: 'POST', path: '/oauth2/token' }).reply(async () => {
+    accepted.resolve();
+    await reply.promise;
+    return { statusCode: 200, data: { access_token: 'fixture-access', refresh_token: 'fixture-refresh', expires_in: 3600 } };
+  });
+
+  const service = await state.start();
+  const pending = query(service);
+  await accepted.promise;
+  const body = await Promise.race([pending, delay(1500).then(() => null)]);
+  assert.ok(body, 'HTTP held the tool result until the token response');
+  assert.equal(JSON.parse(body).result.structuredContent.error.code, 'SEARCH_DEADLINE_EXCEEDED');
+  reply.resolve();
+  await service.close();
+  assert.equal(JSON.parse(await readFile(state.file, 'utf8')).tokens.refresh_token, 'fixture-refresh');
+});
+
+test('an invalid OAuth refresh response leaves the existing credential intact', async t => {
+  const state = await fixture(t);
+  const auth = state.agent.get('https://auth.x.ai');
+  for (const reply of [
+    { access_token: 42, expires_in: 3600 },
+    { access_token: 'fixture-access', expires_in: 'invalid seconds' },
+    { access_token: 'fixture-access', refresh_token: { value: 'fixture-refresh' }, expires_in: 3600 },
+  ]) {
+    auth.intercept({ method: 'POST', path: '/oauth2/token' }).reply(200, reply);
+    await assert.rejects(app.getValidOAuthAccessToken(), { code: 'OAUTH_INVALID_TOKEN_RESPONSE' });
+    assert.deepEqual(JSON.parse(await readFile(state.file, 'utf8')), state.initial);
+  }
+  state.agent.assertNoPendingInterceptors();
+});
+
+test('OAuth refresh accepts a numeric string expiry and retains an omitted refresh token', async t => {
+  const state = await fixture(t);
+  state.agent.get('https://auth.x.ai').intercept({ method: 'POST', path: '/oauth2/token' }).reply(200, {
+    access_token: 'synthetic-rotated-access', expires_in: '3600',
+  });
+  const started = Date.now();
+  assert.equal(await app.getValidOAuthAccessToken(), 'synthetic-rotated-access');
+  const saved = JSON.parse(await readFile(state.file, 'utf8'));
+  assert.equal(saved.tokens.refresh_token, state.initial.tokens.refresh_token);
+  assert.ok(saved.expires_at >= started + 3_600_000);
+});
+
+test('a malformed saved access token does not count as an available credential', async t => {
+  const state = await fixture(t);
+  const corrupt = { ...state.initial, tokens: { ...state.initial.tokens, access_token: 42 }, expires_at: Date.now() + 3_600_000 };
+  await writeFile(state.file, JSON.stringify(corrupt), { mode: 0o600 });
+  assert.equal(app.getAuthStatus().hasOAuth, false);
+  await assert.rejects(app.getValidOAuthAccessToken(), { code: 'AUTH_REQUIRED' });
+});
+
+test('a failed OAuth credential replacement cleans up its temporary file', async t => {
+  const state = await fixture(t);
+  state.agent.get('https://auth.x.ai').intercept({ method: 'POST', path: '/oauth2/token' }).reply(200, {
+    access_token: 'synthetic-rotated-access', expires_in: 3600,
+  });
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (source, destination) => {
+    if (destination === state.file) throw Object.assign(new Error('Synthetic replacement failure'), { code: 'EACCES' });
+    return rename(source, destination);
+  });
+  await assert.rejects(app.getValidOAuthAccessToken(), { code: 'EACCES' });
+  assert.deepEqual(JSON.parse(await readFile(state.file, 'utf8')), state.initial);
+  assert.deepEqual(await readdir(path.dirname(state.file)), ['auth.json']);
 });

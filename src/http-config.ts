@@ -14,7 +14,7 @@ export function parseHttpOptions(args: string[], env: NodeJS.ProcessEnv) {
     const argument = args[index]!;
     const equals = argument.indexOf('=');
     const flag = equals < 0 ? argument : argument.slice(0, equals);
-    if (!supported.has(flag)) throw new Error('Unknown HTTP option; see x-search-mcp http --help');
+    if (!supported.has(flag)) throw new Error('Unknown HTTP option. Run the command with --help for supported options.');
     const value = equals < 0 ? args[++index] : argument.slice(equals + 1);
     if (value === undefined || !value || value.startsWith('--')) throw new Error(`${flag} requires a value`);
     switch (flag) {

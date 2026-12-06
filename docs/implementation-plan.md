@@ -56,7 +56,7 @@
 - [x] Device Code OAuth 2.0 flow with proper-lockfile concurrency and atomic token persistence (`src/auth.ts`).
 - [x] Parameter validation, xAI Responses API integration, citation and tool call parser (`src/search.ts`).
 - [x] McpServer registration with tool annotations and dual structured/text outputs (`src/server.ts`).
-- [x] CLI entry point supporting stdio, auth, config, and direct search (`src/cli.ts`, `bin/x-search-mcp.js`).
+- [x] CLI entry point supporting stdio, auth, config, and direct search (`src/cli.ts`, `bin/x-search-mcp.ts`).
 - [x] Comprehensive documentation in Chinese (`TOOL.md`) and English (`README.md`).
 - [x] Reference notices for Hermes Agent commit `fcca1740533d59d7a46ab1a3a53d3a45ef3127ff` (`THIRD_PARTY_NOTICES.md`).
 - [x] Example client configuration files for MCP clients (`examples/mcp.json`, `examples/codex.toml`).

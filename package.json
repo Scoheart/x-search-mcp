@@ -1,7 +1,8 @@
 {
   "name": "@scoheart/x-search-mcp",
-  "version": "0.3.0",
-  "description": "Independent MCP service for x_search, inspired by Hermes Agent",
+  "version": "0.7.0",
+  "mcpName": "io.github.scoheart/x-search-mcp",
+  "description": "Search X with Grok, review sources, and watch for new evidence.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Scoheart/x-search-mcp.git"
@@ -12,36 +13,44 @@
   },
   "keywords": [
     "mcp",
+    "mcp-apps",
+    "mcp-events",
     "x-search",
     "xai",
     "grok",
     "oauth"
   ],
   "type": "module",
+  "workspaces": ["packages/hosted"],
   "bin": {
-    "x-search-mcp": "./bin/x-search-mcp.js"
+    "x-search-mcp": "./dist/bin/x-search-mcp.js"
   },
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "files": [
-    "bin",
-    "src",
-    "dist",
+    "dist/bin/*.js",
+    "dist/src/*.js",
+    "dist/src/*.d.ts",
+    "dist/src/*.map",
+    "dist/package.json",
+    "dist/evidence.html",
+    "dist/evidence-licenses.txt",
     "TOOL.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "examples",
     "docs/multi-user.md",
-    ".env.example",
+    "docs/events-and-apps.md",
     "README.md",
-    "tsconfig.json"
+    "server.json"
   ],
   "engines": {
     "node": ">=22.19.0"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/build-app.mjs && node scripts/stage-hosted.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
+    "verify:package": "node test/packaged-cli.check.mjs",
     "prepack": "npm run build",
     "start": "node dist/bin/x-search-mcp.js"
   },
@@ -49,21 +58,18 @@
     "access": "public"
   },
   "dependencies": {
-    "@alicloud/credentials": "2.4.7",
-    "@alicloud/kms20160120": "3.3.2",
-    "@alicloud/openapi-core": "1.0.9",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",
-    "jose": "6.2.17",
-    "openid-client": "6.8.9",
     "proper-lockfile": "4.1.2",
     "undici": "8.12.4",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/ext-apps": "2.0.4",
     "@types/node": "^22.13.0",
     "@types/proper-lockfile": "^4.1.4",
+    "esbuild": "0.28.2",
     "typescript": "^5.8.0"
   },
   "license": "MIT"
