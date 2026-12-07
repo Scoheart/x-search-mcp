@@ -1,6 +1,6 @@
 {
   "name": "@scoheart/x-search-mcp",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "mcpName": "io.github.scoheart/x-search-mcp",
   "description": "Search X with Grok, review sources, and watch for new evidence.",
   "repository": {
