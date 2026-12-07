@@ -1,5 +1,6 @@
 import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
+import { loadAppsMode } from './config.js';
 import { createDeviceAuthorization } from './device-login.js';
 import { evidenceUri, registerEvidenceApp } from './evidence-app.js';
 import { HttpError } from './http.js';
@@ -77,6 +78,7 @@ function createSearchServer(search: SearchHandler, options: {
   ownsAuthorization?: boolean;
 } = {}): McpServer {
   const { deviceAuthorization, settingsUrl } = options;
+  const appsEnabled = loadAppsMode() === 'on';
   const instance = new McpServer({ name: 'x-search-mcp', version }, {
     supportedProtocolVersions: ['2026-07-28'],
     inputRequired: { legacyShim: false },
@@ -87,7 +89,7 @@ function createSearchServer(search: SearchHandler, options: {
       },
     },
   });
-  registerEvidenceApp(instance);
+  if (appsEnabled) registerEvidenceApp(instance);
   const active = new Set<Promise<unknown>>();
   let closing: Promise<void> | undefined;
 
@@ -125,7 +127,7 @@ function createSearchServer(search: SearchHandler, options: {
       + (deviceAuthorization ? ' Can ask the user to sign in to Grok when needed.' : ''),
     inputSchema: searchInputSchema,
     outputSchema: searchOutputSchema,
-    _meta: { ui: { resourceUri: evidenceUri } },
+    _meta: appsEnabled ? { ui: { resourceUri: evidenceUri } } : undefined,
     annotations: { readOnlyHint: !deviceAuthorization, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, (params, context) => {
     if (closing) throw new Error('MCP server is closing.');

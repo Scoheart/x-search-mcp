@@ -67,6 +67,12 @@ function parseLogMode(value = 'metadata'): Config['logMode'] {
   throw new Error('X_SEARCH_LOG must be off, metadata, or debug.');
 }
 
+export function loadAppsMode(): 'on' | 'off' {
+  const mode = process.env.X_SEARCH_APPS?.trim().toLowerCase() || 'on';
+  if (mode === 'on' || mode === 'off') return mode;
+  throw new Error('X_SEARCH_APPS must be on or off.');
+}
+
 function parseReasoningEffort(val: string | undefined): ReasoningEffort | undefined {
   if (!val) return undefined;
   const effort = String(val).toLowerCase() as ReasoningEffort;

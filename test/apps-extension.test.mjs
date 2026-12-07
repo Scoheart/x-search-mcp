@@ -32,6 +32,29 @@ test('x_search discovers a bundled MCP App with a closed network policy', async 
   await assert.rejects(client.readResource({ uri: 'x-post://preview/not-a-post-id' }));
 });
 
+test('X_SEARCH_APPS=off exposes x_search without the evidence app or post previews', async t => {
+  const previousMode = process.env.X_SEARCH_APPS;
+  process.env.X_SEARCH_APPS = 'off';
+  t.after(() => {
+    if (previousMode === undefined) delete process.env.X_SEARCH_APPS;
+    else process.env.X_SEARCH_APPS = previousMode;
+  });
+  const token = 'fixture-app-disabled-token';
+  const listener = await startHttp(createServer, { token, port: 0 });
+  t.after(() => listener.close());
+  const client = new Client({ name: 'apps-disabled-test', version: '1' }, modern);
+  t.after(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL(listener.url), {
+    requestInit: { headers: { Authorization: 'Bearer ' + token } },
+  }));
+
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map(tool => tool.name), ['x_search']);
+  assert.equal(tools[0]._meta?.ui, undefined);
+  await assert.rejects(client.readResource({ uri: 'ui://x-search/evidence.html' }));
+  await assert.rejects(client.readResource({ uri: 'x-post://preview/123' }));
+});
+
 test('post preview reads a public embed and rejects content for a different post', async t => {
   const mock = new MockAgent();
   mock.disableNetConnect();

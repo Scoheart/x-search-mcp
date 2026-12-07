@@ -6,7 +6,7 @@ import { manageHttpListener } from './http-cli.js';
 import { loginWithDeviceCode, getAuthStatus, logout } from './auth.js';
 import { executeSearch } from './search.js';
 import { listCallLogs } from './call-log.js';
-import { loadConfig } from './config.js';
+import { loadAppsMode, loadConfig } from './config.js';
 import { searchFailure } from './tool-contract.js';
 import { authModeSchema } from './search-input.js';
 
@@ -18,6 +18,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<void> {
     console.log(`Usage: x-search-mcp [--stdio] | http [options] | auth <login|status|logout> | watch <add|list|remove> | config | search "<query>" | logs
 
 MCP 2026-07-28 over stdio or Streamable HTTP.
+Set X_SEARCH_APPS=off to disable source cards and post previews.
 
 HTTP options:
   --host <address>          Bind address (default: 127.0.0.1)
@@ -92,6 +93,9 @@ X_SEARCH_HTTP_PATH, X_SEARCH_HTTP_ALLOWED_HOSTS, X_SEARCH_HTTP_ALLOWED_ORIGINS.`
       X_SEARCH_MODEL: config.model,
     };
 
+    if (process.env.X_SEARCH_APPS !== undefined) {
+      envConfig.X_SEARCH_APPS = loadAppsMode();
+    }
     if (process.env.X_SEARCH_AUTH_FILE) {
       envConfig.X_SEARCH_AUTH_FILE = config.authFile;
     }

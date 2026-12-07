@@ -4,6 +4,8 @@
 
 Apps 宿主在 `x_search` 返回后展示来源卡片。公开帖子进入视野时自动加载正文预览，点击卡片即可在 X 打开原帖。可按账号、帖子 ID 或网站筛选，通过卡片右上角的复选框选中来源，再点击 **Use selected sources** 加入对话。[MCP Apps](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)
 
+Apps 默认开启。设为 `X_SEARCH_APPS=off` 可关闭来源卡片和帖子预览，`x_search` 仍会返回答案和来源链接。stdio 客户端在 MCP 配置的 `env` 中设置，个人或多人 HTTP 服务在启动服务的环境中设置。修改后重启服务。
+
 ## 观察新证据
 
 配置 xAI 凭据及 HTTP Bearer 后，在个人回环监听器上使用 Events。

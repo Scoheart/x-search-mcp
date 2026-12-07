@@ -94,7 +94,7 @@ Use the separate `x-search-mcp-hosted` command to run a shared deployment with a
 ## Sources, Apps and Events
 
 - `x_search` supports account and date filters and returns source links. An `unverified` result has insufficient evidence to confirm the search. [Tool reference](./TOOL.md)
-- On clients that support MCP Apps, the server displays public posts as preview cards. Click a card to open the original.
+- On clients that support MCP Apps, the server displays public posts as preview cards. Set `X_SEARCH_APPS=off` in the server environment for plain search results with source links. For stdio, put it in the MCP client's `env` block. For personal or hosted HTTP, set it before starting the server.
 - To watch for new evidence, add a bounded rule with `x-search-mcp watch add` and start a personal loopback listener with `http --events`. [Apps and Events guide](./docs/events-and-apps.md)
 
 ## Develop
