@@ -80,7 +80,7 @@ jobs:
     if: needs.plan.outputs.release == 'true'
     needs: [plan, verify]
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     environment: npm-release
     permissions:
       id-token: write
@@ -123,8 +123,10 @@ jobs:
           esac
 
           verified=false
-          for attempt in {1..20}; do
-            if actual=$(curl --fail --silent --max-time 15 "$download" | openssl dgst -sha512 -binary | openssl base64 -A); then
+          download_deadline=$((SECONDS + 600))
+          while (( SECONDS < download_deadline )); do
+            if actual=$(curl --fail --silent --max-time 15 --header 'Accept: application/octet-stream' "$download" |
+              openssl dgst -sha512 -binary | openssl base64 -A); then
               if [[ "sha512-$actual" != "$integrity" ]]; then
                 echo "::error::The public download does not match the verified package"
                 exit 1
@@ -132,7 +134,7 @@ jobs:
               verified=true
               break
             fi
-            echo "Waiting for the public package download ($attempt/20)"
+            echo "Waiting for the public package download"
             sleep 10
           done
           if [[ "$verified" != true ]]; then
@@ -149,7 +151,8 @@ jobs:
             fi
             npm dist-tag add "@scoheart/x-search-mcp@$VERSION" latest
           fi
-          for attempt in {1..12}; do
+          tag_deadline=$((SECONDS + 180))
+          while (( SECONDS < tag_deadline )); do
             if curl --fail --silent --max-time 10 "$tags" |
               jq -e --arg version "$VERSION" '.latest == $version' >/dev/null; then
               echo "Verified the public npm download and latest tag for $VERSION"
