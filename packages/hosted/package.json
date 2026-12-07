@@ -1,6 +1,6 @@
 {
   "name": "@scoheart/x-search-mcp-hosted",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "description": "Shared X Search MCP over HTTP with per-user OAuth and xAI API keys.",
   "type": "module",
   "bin": { "x-search-mcp-hosted": "./dist/packages/hosted/bin/x-search-mcp-hosted.js" },

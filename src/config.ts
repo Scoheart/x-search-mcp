@@ -68,7 +68,7 @@ function parseLogMode(value = 'metadata'): Config['logMode'] {
 }
 
 export function loadAppsMode(): 'on' | 'off' {
-  const mode = process.env.X_SEARCH_APPS?.trim().toLowerCase() || 'on';
+  const mode = process.env.X_SEARCH_APPS?.trim().toLowerCase() || 'off';
   if (mode === 'on' || mode === 'off') return mode;
   throw new Error('X_SEARCH_APPS must be on or off.');
 }

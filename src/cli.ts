@@ -18,7 +18,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<void> {
     console.log(`Usage: x-search-mcp [--stdio] | http [options] | auth <login|status|logout> | watch <add|list|remove> | config | search "<query>" | logs
 
 MCP 2026-07-28 over stdio or Streamable HTTP.
-Set X_SEARCH_APPS=off to disable source cards and post previews.
+Set X_SEARCH_APPS=on to enable source cards and post previews.
 
 HTTP options:
   --host <address>          Bind address (default: 127.0.0.1)

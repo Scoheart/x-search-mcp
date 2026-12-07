@@ -22,7 +22,7 @@ flowchart LR
 安装构建产物中的 hosted 包。可在源码仓运行 `npm ci` 和 `npm run verify:package -- ./artifacts` 来生成安装包。
 
 ```sh
-npm install -g ./artifacts/scoheart-x-search-mcp-hosted-0.7.3.tgz
+npm install -g ./artifacts/scoheart-x-search-mcp-hosted-0.7.4.tgz
 ```
 
 1. 准备有效的 HTTPS 证书和一个专用主机名。以下用 `https://mcp.example.com/mcp`。MCP 客户端 URL、OAuth resource indicator 和 access token 的 `aud` 必须与此完全一致，包括路径和末尾斜杠。

@@ -27,19 +27,26 @@ const fixtureEnv = {
   X_SEARCH_LOG: 'off',
 };
 
-async function verifyStdio(command, version) {
+async function verifyStdio(command, version, appsEnabled) {
   const client = new Client({ name: 'x-search-package-check', version: '1.0.0' }, modern);
+  const env = appsEnabled ? { ...fixtureEnv, X_SEARCH_APPS: 'on' } : fixtureEnv;
   try {
-    await client.connect(new StdioClientTransport({ command, env: fixtureEnv }));
+    await client.connect(new StdioClientTransport({ command, env }));
     assert.equal(client.getNegotiatedProtocolVersion(), protocol);
     assert.equal(client.getServerVersion()?.version, version);
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map(tool => tool.name), ['x_search']);
     const search = tools[0];
-    const uri = search._meta.ui.resourceUri;
-    const view = (await client.readResource({ uri })).contents[0];
-    assert.equal(view.mimeType, 'text/html;profile=mcp-app');
-    assert.match(view.text, /Use selected sources/);
+    const uri = 'ui://x-search/evidence.html';
+    if (appsEnabled) {
+      assert.equal(search._meta?.ui?.resourceUri, uri);
+      const view = (await client.readResource({ uri })).contents[0];
+      assert.equal(view.mimeType, 'text/html;profile=mcp-app');
+      assert.match(view.text, /Use selected sources/);
+    } else {
+      assert.equal(search._meta?.ui, undefined);
+      await assert.rejects(client.readResource({ uri }));
+    }
     const result = await client.callTool({ name: search.name, arguments: { query: 'Package verification with an empty auth store' } });
     assert.equal(result.isError, true);
     assert.equal(result.structuredContent.status, 'error');
@@ -49,7 +56,7 @@ async function verifyStdio(command, version) {
     const validation = await schema['~standard'].validate(result.structuredContent);
     assert.equal(validation.issues, undefined, JSON.stringify(validation.issues));
     assert.notEqual(result.content[0].text, JSON.stringify(result.structuredContent));
-    console.log(`Installed bin passed discovery and unauthenticated search on MCP ${protocol}`);
+    console.log(`Installed bin passed discovery and unauthenticated search on MCP ${protocol} (Apps ${appsEnabled ? 'on' : 'unset'})`);
   } finally {
     await client.close();
   }
@@ -129,7 +136,8 @@ async function verifyPersonal({ consumer, installed, manifest }) {
   assert.equal(registry.packages[0].version, manifest.version);
   assert.equal(registry.packages[0].identifier, manifest.name);
   assert.equal(registry.packages[0].transport.type, 'stdio');
-  await verifyStdio(launcher, manifest.version);
+  await verifyStdio(launcher, manifest.version, false);
+  await verifyStdio(launcher, manifest.version, true);
   await verifyEvents(path.join(installed, manifest.bin['x-search-mcp']));
 }
 
