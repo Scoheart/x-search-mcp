@@ -305,10 +305,12 @@ export async function startDeviceFlow(signal?: AbortSignal) {
 
   async function waitForAuthorization(): Promise<void> {
     let intervalMs = initialIntervalMs;
-    while (Date.now() < expiresAt) {
-      await delay(Math.min(intervalMs, expiresAt - Date.now()), undefined, { signal });
+    for (;;) {
+      const remainingMs = expiresAt - Date.now();
+      if (remainingMs <= 0) break;
+      await delay(Math.min(intervalMs, remainingMs), undefined, { signal });
       throwIfCancelled(signal);
-      if (Date.now() >= expiresAt) break;
+      if (intervalMs >= remainingMs || Date.now() >= expiresAt) break;
 
       let response: SendHttpResponse;
       try {

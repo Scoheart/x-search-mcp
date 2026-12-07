@@ -87,8 +87,8 @@ function deviceAuthorization(auth, overrides = {}) {
 }
 
 async function afterAuthorization(call) {
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + 5000;
+  while (performance.now() < deadline) {
     const result = (await call()).structuredContent;
     if (result.status !== 'authorization_pending') return result;
     await delay(25);
@@ -237,7 +237,12 @@ test('slow_down defers the next poll beyond the device code deadline', async t =
   deviceAuthorization(auth, { expires_in: 3 });
   auth.intercept({ method: 'POST', path: '/oauth2/token' }).reply(400, { error: 'slow_down' });
   auth.intercept({ method: 'POST', path: '/oauth2/token' }).reply(200, { access_token: access, expires_in: 3600 });
-  assert.equal((await call()).structuredContent.status, 'authorization_pending');
+  const pending = (await call()).structuredContent;
+  assert.equal(pending.status, 'authorization_pending');
+  // A timer can complete while the wall clock still reports one millisecond remaining.
+  const expiresAt = Date.parse(pending.action.expires_at);
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => Math.min(now(), expiresAt - 1));
   assert.equal((await afterAuthorization(call)).error.code, 'DEVICE_LOGIN_EXPIRED');
   assert.equal(mock.pendingInterceptors().length, 1);
   await assert.rejects(readFile(file), { code: 'ENOENT' });
