@@ -107,6 +107,12 @@ npm run verify:package -- ./artifacts
 
 The package check installs and verifies the personal and hosted tarballs separately.
 
-The [release workflow](./.github/workflows/npm-release.yml) publishes the verified personal tarball from a matching version tag. Configure npm Trusted Publishing for `npm-release.yml` to enable that step. Both tarballs are available as workflow artifacts.
+## Release
+
+Run `npm run release:version -- patch` to bump all package and MCP metadata versions together. Use `minor`, `major`, or an explicit stable version for other releases. Commit the changes and push to `main`.
+
+The [release workflow](./.github/workflows/npm-release.yml) verifies both packages on Node 22 and 24. It publishes the tested personal tarball under `latest-pending`, verifies the public download, then updates `latest` and creates the GitHub release. Both tarballs are available as workflow artifacts.
+
+On npm, authorize `Scoheart/x-search-mcp`, workflow `npm-release.yml`, and environment `npm-release` in [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/). Enable both direct `npm publish` and `npm dist-tag`. The GitHub environment only allows deployments from `main`. Activate a new npm trust configuration with its first publish within two days. To resume an interrupted release, rerun the failed jobs from the original workflow run.
 
 [MIT](./LICENSE) · [Third-party notices](./THIRD_PARTY_NOTICES.md)

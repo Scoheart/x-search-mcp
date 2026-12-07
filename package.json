@@ -49,6 +49,7 @@
   },
   "scripts": {
     "build": "tsc && node scripts/build-app.mjs && node scripts/stage-hosted.mjs",
+    "release:version": "node scripts/release-version.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
     "verify:package": "node test/packaged-cli.check.mjs",
     "prepack": "npm run build",

@@ -1,20 +1,57 @@
-name: Verify npm packages
+name: Verify and release npm packages
 
 on:
   pull_request:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish the verified personal package from a version tag
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: npm-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  plan:
+    if: github.repository == 'Scoheart/x-search-mcp' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+      - name: Check whether the version needs release
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node scripts/release-version.mjs --check)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git show-ref --verify --quiet "refs/tags/v$version"; then
+            echo "v$version is already tagged"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          latest=$(curl --fail --silent --show-error --max-time 30 --retry 2 \
+            'https://registry.npmjs.org/-/package/@scoheart%2fx-search-mcp/dist-tags' | jq -er .latest)
+          if [[ ! "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid npm latest version: $latest"
+            exit 1
+          fi
+          if [[ $(printf '%s\n' "$latest" "$version" | sort -V | tail -1) != "$version" ]]; then
+            echo "::error::Version $version is below npm latest $latest"
+            exit 1
+          fi
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
   verify:
     runs-on: ubuntu-latest
     strategy:
@@ -28,37 +65,121 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - name: Check the release tag
-        if: github.event_name == 'workflow_dispatch' && inputs.publish
-        run: |
-          node -e 'const { version } = require("./package.json"); require("node:assert/strict").equal(process.env.GITHUB_REF, "refs/tags/v" + version)'
+      - run: node scripts/release-version.mjs --check
       - run: npm ci
       - run: npm test
       - run: npm run verify:package -- release-artifacts
       - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name == 'workflow_dispatch' && matrix.node == '24'
+        if: github.ref == 'refs/heads/main' && matrix.node == '24'
         with:
           name: verified-npm-packages
           path: release-artifacts/*.tgz
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/tags/v')
-    needs: verify
+    if: needs.plan.outputs.release == 'true'
+    needs: [plan, verify]
     runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: npm-release
     permissions:
-      contents: read
       id-token: write
     steps:
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: '24'
-          registry-url: https://registry.npmjs.org
+          registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
+      - run: npm install --global --ignore-scripts npm@11.21.1
       - uses: actions/download-artifact@v8.0.2
         with:
           name: verified-npm-packages
           path: release-artifacts
-      - name: Publish the verified personal tarball
+      - name: Publish the verified package and promote the public download
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        shell: bash
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          npm publish "./release-artifacts/scoheart-x-search-mcp-${version}.tgz" --access public --ignore-scripts
+          set -euo pipefail
+          archive="./release-artifacts/scoheart-x-search-mcp-$VERSION.tgz"
+          registry='https://registry.npmjs.org'
+          manifest="$registry/@scoheart%2fx-search-mcp/$VERSION"
+          download="$registry/@scoheart/x-search-mcp/-/x-search-mcp-$VERSION.tgz"
+          response="$RUNNER_TEMP/npm-release-metadata.json"
+          tar -xOf "$archive" package/package.json | jq -e --arg version "$VERSION" \
+            '.name == "@scoheart/x-search-mcp" and .version == $version' >/dev/null
+          integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
+          status=$(curl --silent --show-error --max-time 30 --retry 2 --output "$response" --write-out '%{http_code}' "$manifest")
+          case "$status" in
+            404) npm publish "$archive" --access public --tag latest-pending --ignore-scripts ;;
+            200)
+              jq -e --arg integrity "$integrity" '.dist.integrity == $integrity' "$response" >/dev/null
+              echo "The identical package is already published"
+              ;;
+            *)
+              echo "::error::npm returned HTTP $status for $VERSION"
+              exit 1
+              ;;
+          esac
+
+          verified=false
+          for attempt in {1..20}; do
+            if actual=$(curl --fail --silent --max-time 15 "$download" | openssl dgst -sha512 -binary | openssl base64 -A); then
+              if [[ "sha512-$actual" != "$integrity" ]]; then
+                echo "::error::The public download does not match the verified package"
+                exit 1
+              fi
+              verified=true
+              break
+            fi
+            echo "Waiting for the public package download ($attempt/20)"
+            sleep 10
+          done
+          if [[ "$verified" != true ]]; then
+            echo "::error::npm release $VERSION did not become installable in time"
+            exit 1
+          fi
+
+          tags="$registry/-/package/@scoheart%2fx-search-mcp/dist-tags"
+          latest=$(curl --fail --silent --show-error --max-time 15 --retry 2 "$tags" | jq -er .latest)
+          if [[ "$latest" != "$VERSION" ]]; then
+            if [[ $(printf '%s\n' "$latest" "$VERSION" | sort -V | tail -1) != "$VERSION" ]]; then
+              echo "::error::Refusing to replace newer latest version $latest with $VERSION"
+              exit 1
+            fi
+            npm dist-tag add "@scoheart/x-search-mcp@$VERSION" latest
+          fi
+          for attempt in {1..12}; do
+            if curl --fail --silent --max-time 10 "$tags" |
+              jq -e --arg version "$VERSION" '.latest == $version' >/dev/null; then
+              echo "Verified the public npm download and latest tag for $VERSION"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The latest npm tag did not become visible for $VERSION"
+          exit 1
+
+  github-release:
+    needs: [plan, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub release for the published commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          tag_sha=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag" "refs/tags/$tag^{}" |
+            tail -1 | cut -f1)
+          if [[ -n "$tag_sha" && "$tag_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::$tag points to a different commit"
+            exit 1
+          fi
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag" --generate-notes
+          fi
