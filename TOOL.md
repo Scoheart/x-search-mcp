@@ -33,6 +33,12 @@ X_SEARCH_AUTH_MODE=oauth X_SEARCH_LOG=off x-search-mcp http --gateway --port 875
 
 个人兼容模式采用无状态 HTTP，不提供预览资源、交互登录或 Events。遇到上游 429 不在请求内重试，同一监听器按 `Retry-After` 共享冷却时间（缺省 30 秒），返回 `retry_after_ms`，不缓存查询或结果。默认搜索总预算 `X_SEARCH_DEADLINE_MS=90000`，建议网关调用预算 105 秒、客户端至少 120 秒。若网关只能等待 30 秒，可把搜索预算调为 25000 毫秒。
 
+### 在网关中管理 Grok 登录
+
+个人版 `--gateway` + `X_SEARCH_AUTH_MODE=oauth` 可设置 `X_SEARCH_DEVICE_TOKEN_FILE`，指向独立管理密钥文件（32–256 个 Base64URL 字符）。不设置时管理接口关闭。网关后端在私网访问 `<MCP 路径>/device-auth`，不要将该接口公开或把密钥交给浏览器。普通搜索凭据不能发起或解除授权。
+
+在网关点击「开始授权」，核对短码后到 xAI 确认，返回网关等待授权完成。关闭弹窗不取消登录；取消或拒绝重新授权不影响已有登录。解除授权仅移除此实例的登录。
+
 ## 凭证配置
 
 | 方式 | 用法 |

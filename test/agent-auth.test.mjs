@@ -247,3 +247,49 @@ test('slow_down defers the next poll beyond the device code deadline', async t =
   assert.equal(mock.pendingInterceptors().length, 1);
   await assert.rejects(readFile(file), { code: 'ENOENT' });
 });
+
+test('gateway device login is separate from search, deduplicates polling, persists, cancels and disconnects', async t => {
+  const { auth, file, mock } = await fixture(t);
+  const deviceToken = 'fixture-device-management-only-token-123';
+  const token = 'fixture-search-token';
+  await assert.rejects(startPersonalHttp({ gateway: true, port: 0, token: deviceToken, deviceToken }), /separate/);
+  const service = await startPersonalHttp({ gateway: true, port: 0, token, deviceToken });
+  t.after(() => service.close());
+  const send = (method, bearer = deviceToken, headers = {}) => fetch(service.url + '/device-auth', {
+    method, headers: { authorization: `Bearer ${bearer}`, ...headers },
+  });
+  const action = async method => {
+    const res = await send(method);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const body = await res.text();
+    for (const secret of [deviceCode, access, refresh, deviceToken, file]) assert.ok(!body.includes(secret));
+    return JSON.parse(body);
+  };
+  for (const method of ['GET', 'POST', 'PATCH', 'DELETE']) assert.equal((await send(method, token)).status, 401);
+  assert.equal((await send('POST', deviceToken, { origin: 'http://localhost' })).status, 401);
+  assert.deepEqual(await action('GET'), { phase: 'idle', connected: false });
+  deviceAuthorization(auth);
+  auth.intercept({ method: 'POST', path: '/oauth2/token' }).reply(200, { access_token: access, refresh_token: refresh, expires_in: 3600 });
+  const wait = async phase => {
+    for (let i = 0; i < 100; i++) { const state = await action('GET'); if (state.phase === phase) return state; await delay(25); }
+    assert.fail(`Did not reach ${phase}`);
+  };
+  await action('POST');
+  const challenge = await wait('pending');
+  assert.equal(challenge.userCode, publicCode);
+  assert.equal(challenge.verificationUrl, verificationUri + '?user_code=' + publicCode);
+  assert.deepEqual(await action('POST'), challenge);
+  assert.deepEqual(await wait('idle'), { phase: 'idle', connected: true });
+  deviceAuthorization(auth);
+  await action('POST'); await wait('pending');
+  assert.deepEqual(await action('PATCH'), { phase: 'idle', connected: true });
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).tokens.access_token, access);
+  deviceAuthorization(auth);
+  auth.intercept({ method: 'POST', path: '/oauth2/token' }).reply(400, { error: 'access_denied' });
+  await action('POST');
+  assert.deepEqual(await wait('denied'), { phase: 'denied', connected: true });
+  assert.deepEqual(await action('DELETE'), { phase: 'idle', connected: false });
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+  mock.assertNoPendingInterceptors();
+});

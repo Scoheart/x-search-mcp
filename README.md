@@ -91,6 +91,12 @@ On Windows, set `command` to `cmd.exe` and use `["/d", "/c", "npx", "--yes", "--
 
 For a gateway using MCP 2025-11-25, start a separate listener with `x-search-mcp http --gateway --token-file /path/to/private-token --port 8750`. This opt-in mode accepts both 2025-11-25 and 2026-07-28 over stateless Streamable HTTP and exposes `x_search`, without UI resources, interactive login or Events. Keep the listener private, bind the bearer credential to its origin and restrict access to your personal workspace. All calls use the host account. Set the gateway timeout above `X_SEARCH_DEADLINE_MS` (90 seconds by default).
 
+### Optional gateway-managed Grok sign-in
+
+In `--gateway` mode with `X_SEARCH_AUTH_MODE=oauth`, set `X_SEARCH_DEVICE_TOKEN_FILE` to a private file containing an independent random management token (32–256 base64url characters). Leave it unset to disable account management. Never publish this endpoint or use the MCP search credential for it.
+
+The gateway backend calls `<MCP path>/device-auth` on the private network, using the management bearer and no browser Origin. GET reads state, POST starts or resumes one sign-in, PATCH cancels a pending sign-in, and DELETE cancels and removes the local OAuth login. A pending response includes `verificationUrl`, `userCode` and `expiresAt`. Only show it to the authorized owner. The service polls xAI, stores the grant atomically and keeps the previous account until a replacement succeeds. Disconnect does not revoke the provider grant or affect other installations. No extra MCP tools are exposed.
+
 ## Shared HTTP
 
 Use the separate `x-search-mcp-hosted` command to run a shared deployment with an MCP OAuth issuer and encrypted per-user xAI API key bindings. For a gateway using MCP 2025-11-25, add `--gateway` to the hosted command. The same MCP OAuth checks and per-user key bindings apply to both protocol versions. Add the operator's HTTPS MCP URL to your client and sign in. Open `/settings` with the same identity to bind your xAI API key. [Hosted installation and configuration](./docs/multi-user.md)

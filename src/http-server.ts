@@ -14,6 +14,10 @@ export interface HttpServerOptions {
   allowedOrigins?: string[];
   maxRequestBodyBytes?: number;
   gateway?: boolean;
+  deviceManager?: {
+    handle(request: IncomingMessage, response: ServerResponse): Promise<void>;
+    close(): Promise<void>;
+  };
   guardRequest?: (request: Request) => Promise<Response | undefined>;
 }
 
@@ -132,6 +136,9 @@ export async function startHttp(factory: McpServerFactory, options: HttpServerOp
       json(response, 400, 'Invalid request URL');
       return;
     }
+    if (options.deviceManager && pathname === endpointPath.replace(/\/$/, '') + '/device-auth') {
+      return options.deviceManager.handle(request, response);
+    }
     if (origin && allowedOrigins.includes(origin)) {
       response.setHeader('Access-Control-Allow-Origin', origin);
       response.setHeader('Vary', 'Origin');
@@ -220,6 +227,7 @@ export async function startHttp(factory: McpServerFactory, options: HttpServerOp
         stopping = true;
         const stopped = new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
         listener.closeAllConnections();
+        await options.deviceManager?.close();
         await Promise.allSettled([...creating]);
         // Drain owned servers, including accepted credential work, with the HTTP exchanges.
         await Promise.all([handler.close(), ...[...products].map(product => product.close()), stopped]);

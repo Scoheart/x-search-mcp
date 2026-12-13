@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "--yes",
-        "@scoheart/x-search-mcp@0.7.5"
+        "@scoheart/x-search-mcp@0.7.6"
       ],
       "env": {
         "X_SEARCH_AUTH_MODE": "auto",

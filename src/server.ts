@@ -1,6 +1,7 @@
 import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import { loadAppsMode } from './config.js';
+import { createGatewayDeviceManager } from './gateway-device.js';
+import { loadAppsMode, loadConfig } from './config.js';
 import { createDeviceAuthorization } from './device-login.js';
 import { evidenceUri, registerEvidenceApp } from './evidence-app.js';
 import { HttpError } from './http.js';
@@ -25,9 +26,14 @@ export function createStdioServer(): McpServer {
 }
 
 export async function startPersonalHttp(options: HttpServerOptions & {
+  deviceToken?: string;
   interactiveLogin?: boolean;
   eventsDatabase?: string;
 }): Promise<RunningHttpServer> {
+  if (options.deviceToken !== undefined && (!options.gateway || loadConfig().authMode !== 'oauth' ||
+      !/^[A-Za-z0-9_-]{32,256}$/.test(options.deviceToken) || options.deviceToken === options.token)) {
+    throw new Error('Device management requires --gateway, OAuth mode and a separate management secret.');
+  }
   if (options.gateway) {
     if (options.authentication) throw new Error('Use the hosted server for MCP OAuth.');
     if (options.interactiveLogin || options.eventsDatabase) {
@@ -52,7 +58,9 @@ export async function startPersonalHttp(options: HttpServerOptions & {
         throw error;
       }
     };
-    return startHttp(() => createSearchServer(search, { gateway: true }), options);
+    const deviceManager = options.deviceToken
+      ? createGatewayDeviceManager(options.deviceToken, () => { resumeAt = 0; }) : undefined;
+    return startHttp(() => createSearchServer(search, { gateway: true }), { ...options, deviceManager });
   }
   if (!options.interactiveLogin && !options.eventsDatabase) return startHttp(createServer, options);
   if (!['127.0.0.1', '::1'].includes(options.host ?? '127.0.0.1')

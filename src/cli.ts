@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { startPersonalHttp, startStdio } from './server.js';
 import { loadHttpOptions } from './http-config.js';
@@ -32,6 +33,7 @@ HTTP options:
   --events                 Serve durable MCP Events polling and run configured watches on loopback
 
 HTTP credentials: X_SEARCH_HTTP_TOKEN or X_SEARCH_HTTP_TOKEN_FILE.
+Optional --gateway device login: X_SEARCH_DEVICE_TOKEN_FILE (separate private secret, OAuth mode only).
 Other HTTP environment defaults: X_SEARCH_HTTP_HOST, X_SEARCH_HTTP_PORT,
 X_SEARCH_HTTP_PATH, X_SEARCH_HTTP_ALLOWED_HOSTS, X_SEARCH_HTTP_ALLOWED_ORIGINS.`);
     return;
@@ -39,7 +41,9 @@ X_SEARCH_HTTP_PATH, X_SEARCH_HTTP_ALLOWED_HOSTS, X_SEARCH_HTTP_ALLOWED_ORIGINS.`
 
   if (command === 'http' || command === '--http') {
     const args = argv.slice(1);
+    const managementFile = process.env.X_SEARCH_DEVICE_TOKEN_FILE;
     const service = await startPersonalHttp({
+      deviceToken: managementFile ? readFileSync(managementFile, 'utf8').trim() : undefined,
       ...loadHttpOptions(args.filter(argument => !['--gateway', '--interactive-login', '--events'].includes(argument))),
       gateway: args.includes('--gateway'),
       interactiveLogin: args.includes('--interactive-login'),
