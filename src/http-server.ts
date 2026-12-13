@@ -13,6 +13,7 @@ export interface HttpServerOptions {
   allowedHosts?: string[];
   allowedOrigins?: string[];
   maxRequestBodyBytes?: number;
+  gateway?: boolean;
   guardRequest?: (request: Request) => Promise<Response | undefined>;
 }
 
@@ -110,7 +111,9 @@ export async function startHttp(factory: McpServerFactory, options: HttpServerOp
     void pending.then(() => { creating.delete(pending); }, () => { creating.delete(pending); });
     return pending;
   };
-  const handler = createMcpHandler(ownedFactory, { legacy: 'reject', maxRequestBodySize: maxBody });
+  const handler = createMcpHandler(ownedFactory, {
+    legacy: options.gateway ? 'stateless' : 'reject', maxRequestBodySize: maxBody,
+  });
   const guard = options.guardRequest;
   const nodeHandler = toNodeHandler(guard ? {
     fetch: async (request, context) => await guard(request) ?? handler.fetch(request, context),

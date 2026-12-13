@@ -17,12 +17,14 @@ flowchart LR
 
 当前多人模式的上游认证使用 xAI API Key。Grok 订阅需要验证官方 OAuth 客户端和 X Search 权限，现有个人模式的 `auth login` 用于独立的单用户进程。 [xAI X Search](https://docs.x.ai/developers/tools/x-search) · [Grok OpenCode 集成](https://x.ai/news/grok-opencode)
 
+接入使用 MCP 2025-11-25 的网关时，启动 `x-search-mcp-hosted --gateway`。该选项同时接受 MCP 2026-07-28，关闭预览资源，保留逐请求 OAuth 验证和按用户隔离的 API Key。
+
 ## 服务端配置
 
 安装构建产物中的 hosted 包。可在源码仓运行 `npm ci` 和 `npm run verify:package -- ./artifacts` 来生成安装包。
 
 ```sh
-npm install -g ./artifacts/scoheart-x-search-mcp-hosted-0.7.4.tgz
+npm install -g ./artifacts/scoheart-x-search-mcp-hosted-0.7.5.tgz
 ```
 
 1. 准备有效的 HTTPS 证书和一个专用主机名。以下用 `https://mcp.example.com/mcp`。MCP 客户端 URL、OAuth resource indicator 和 access token 的 `aud` 必须与此完全一致，包括路径和末尾斜杠。

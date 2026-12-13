@@ -1,19 +1,27 @@
 {
   "name": "@scoheart/x-search-mcp-hosted",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "description": "Shared X Search MCP over HTTP with per-user OAuth and xAI API keys.",
   "type": "module",
-  "bin": { "x-search-mcp-hosted": "./dist/packages/hosted/bin/x-search-mcp-hosted.js" },
+  "bin": {
+    "x-search-mcp-hosted": "./dist/packages/hosted/bin/x-search-mcp-hosted.js"
+  },
   "main": "./dist/packages/hosted/src/index.js",
   "types": "./dist/packages/hosted/src/index.d.ts",
-  "files": ["dist"],
-  "engines": { "node": ">=22.19.0" },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Scoheart/x-search-mcp.git",
     "directory": "packages/hosted"
   },
-  "scripts": { "prepack": "npm --prefix ../.. run build" },
+  "scripts": {
+    "prepack": "npm --prefix ../.. run build"
+  },
   "dependencies": {
     "@alicloud/credentials": "2.4.7",
     "@alicloud/kms20160120": "3.3.2",

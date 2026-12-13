@@ -192,3 +192,31 @@ test('HTTP rejects initialize from the retired protocol', async t => {
   const response = await call(service.url, body, { 'mcp-protocol-version': '2025-11-25' });
   assert.equal(typeof (await rpc(response)).error?.code, 'number');
 });
+
+test('gateway HTTP exposes x_search across protocol generations', async t => {
+  const service = await app.startPersonalHttp({ gateway: true, token, port: 0 });
+  t.after(() => service.close());
+  const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
+  for (const pin of ['2025-11-25', '2026-07-28']) {
+    const client = new Client({ name: 'gateway', version: '1' }, { versionNegotiation: { mode: pin === '2025-11-25' ? 'legacy' : { pin } } });
+    t.after(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(service.url), {
+      requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    }));
+    assert.equal(client.getNegotiatedProtocolVersion(), pin);
+    assert.equal(client.getServerCapabilities().resources, undefined);
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map(t => t.name), ['x_search']);
+    assert.equal(tools[0].annotations, undefined);
+    assert.equal(tools[0]._meta?.ui, undefined);
+    assert.equal((await client.callTool({ name: 'x_search', arguments: { query: ' ' } })).isError, true);
+  }
+  const unauthorized = await call(service.url, listTools, { authorization: 'Bearer wrong' });
+  assert.equal(unauthorized.status, 401);
+});
+
+test('gateway mode cannot start login or a watch scheduler', async () => {
+  for (const opts of [{ interactiveLogin: true }, { eventsDatabase: ':memory:' }]) {
+    await assert.rejects(app.startPersonalHttp({ gateway: true, token, port: 0, ...opts }), /Gateway mode/);
+  }
+});

@@ -8,6 +8,7 @@ import { createSettings, type SettingsOptions } from './settings.js';
 
 export interface MultiUserOptions extends IdentityOptions {
   publicUrl: string;
+  gateway?: boolean;
   host?: '127.0.0.1' | '::1';
   port?: number;
   allowedOrigins?: string[];
@@ -67,9 +68,9 @@ export async function startMultiUserHttp(options: MultiUserOptions, store: Bindi
           },
         });
       } finally { rate.active--; }
-    }, settingsUrl);
+    }, settingsUrl, options.gateway);
   }, {
-    host, port: options.port, path: endpoint, allowedHosts: [resource.hostname],
+    gateway: options.gateway, host, port: options.port, path: endpoint, allowedHosts: [resource.hostname],
     allowedOrigins: [resource.origin, ...(options.allowedOrigins ?? [])],
     authentication: {
       resourceMetadataUrl: metadataUrl,

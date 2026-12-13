@@ -57,3 +57,28 @@ test('the deadline covers time waiting for a managed credential', async t => {
   await assert.rejects(executeSearch(params, { resolveApiKey: () => new Promise(() => {}) }),
     { code: 'SEARCH_DEADLINE_EXCEEDED' });
 });
+
+test('gateway shares Retry-After across HTTP requests but not across listeners', async t => {
+  const { startPersonalHttp } = await import('../dist/src/server.js');
+  const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
+  const api = fixture(t);
+  api.intercept(route).reply(429, {}, { headers: { 'retry-after': '5' } });
+  api.intercept(route).reply(200, success);
+  async function listen() {
+    const service = await startPersonalHttp({ gateway: true, token: 'test', port: 0 });
+    t.after(() => service.close());
+    const client = new Client({ name: 'gateway', version: '1' });
+    t.after(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(service.url), {
+      requestInit: { headers: { Authorization: 'Bearer test' } },
+    }));
+    return async () => (await client.callTool({ name: 'x_search', arguments: params })).structuredContent;
+  }
+  const search = await listen();
+  assert.equal((await search()).error.retry_after_ms, 5000);
+  const blocked = await search();
+  assert.equal(blocked.error.http_status, 429);
+  assert.ok(blocked.error.retry_after_ms > 0 && blocked.error.retry_after_ms <= 5000);
+  const other = await listen();
+  assert.equal((await other()).answer, 'Result');
+});

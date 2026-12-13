@@ -28,6 +28,32 @@ export async function startPersonalHttp(options: HttpServerOptions & {
   interactiveLogin?: boolean;
   eventsDatabase?: string;
 }): Promise<RunningHttpServer> {
+  if (options.gateway) {
+    if (options.authentication) throw new Error('Use the hosted server for MCP OAuth.');
+    if (options.interactiveLogin || options.eventsDatabase) {
+      throw new Error('Gateway mode cannot expose interactive login or Events.');
+    }
+    // Stateless MCP requests share one account, so honor backoff across clients,
+    // without caching queries, responses or credentials.
+    let resumeAt = 0;
+    const search: SearchHandler = async (params, context, trackCleanup) => {
+      const remaining = Math.ceil(resumeAt - performance.now());
+      if (remaining > 0) {
+        throw new HttpError('UPSTREAM_RATE_LIMITED', 'The upstream service is cooling down.', 429, undefined, remaining);
+      }
+      try {
+        return await executeSearch(params, { signal: context.mcpReq.signal, trackCleanup, retryRateLimit: false });
+      } catch (error) {
+        if (error instanceof HttpError && error.code === 'UPSTREAM_RATE_LIMITED') {
+          const wait = error.retryAfterMs ?? 30_000;
+          resumeAt = Math.max(resumeAt, performance.now() + wait);
+          throw new HttpError(error.code, error.message, 429, undefined, wait);
+        }
+        throw error;
+      }
+    };
+    return startHttp(() => createSearchServer(search, { gateway: true }), options);
+  }
   if (!options.interactiveLogin && !options.eventsDatabase) return startHttp(createServer, options);
   if (!['127.0.0.1', '::1'].includes(options.host ?? '127.0.0.1')
     || options.allowedHosts?.length || options.allowedOrigins?.length || options.authentication) {
@@ -68,19 +94,20 @@ export async function startPersonalHttp(options: HttpServerOptions & {
   };
 }
 
-export function createManagedSearchServer(search: SearchHandler, settingsUrl: string): McpServer {
-  return createSearchServer(search, { settingsUrl });
+export function createManagedSearchServer(search: SearchHandler, settingsUrl: string, gateway = false): McpServer {
+  return createSearchServer(search, { settingsUrl, gateway });
 }
 
 function createSearchServer(search: SearchHandler, options: {
   settingsUrl?: string;
   deviceAuthorization?: ReturnType<typeof createDeviceAuthorization>;
   ownsAuthorization?: boolean;
+  gateway?: boolean;
 } = {}): McpServer {
   const { deviceAuthorization, settingsUrl } = options;
-  const appsEnabled = loadAppsMode() === 'on';
+  const appsEnabled = !options.gateway && loadAppsMode() === 'on';
   const instance = new McpServer({ name: 'x-search-mcp', version }, {
-    supportedProtocolVersions: ['2026-07-28'],
+    supportedProtocolVersions: options.gateway ? ['2026-07-28', '2025-11-25'] : ['2026-07-28'],
     inputRequired: { legacyShim: false },
     requestState: {
       verify(state) {
@@ -128,7 +155,7 @@ function createSearchServer(search: SearchHandler, options: {
     inputSchema: searchInputSchema,
     outputSchema: searchOutputSchema,
     _meta: appsEnabled ? { ui: { resourceUri: evidenceUri } } : undefined,
-    annotations: { readOnlyHint: !deviceAuthorization, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    annotations: options.gateway ? undefined : { readOnlyHint: !deviceAuthorization, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, (params, context) => {
     if (closing) throw new Error('MCP server is closing.');
     const task = runSearch(params, context);

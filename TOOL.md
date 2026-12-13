@@ -4,7 +4,7 @@
 
 ## 安装与接入
 
-需要 Node.js 22.19+ 和 MCP 2026-07-28 客户端。
+需要 Node.js 22.19+。默认使用 MCP 2026-07-28，网关兼容模式另支持 2025-11-25。
 
 ```sh
 npm install -g @scoheart/x-search-mcp
@@ -18,6 +18,20 @@ x-search-mcp http --interactive-login
 ```
 
 [Codex 配置](./examples/codex.toml) · [多人 HTTP 部署](./docs/multi-user.md)
+
+## 通过 MCP 网关接入
+
+网关上游使用旧版 SDK 时，在独立端口启动 Streamable HTTP：
+
+```sh
+X_SEARCH_AUTH_MODE=oauth X_SEARCH_LOG=off x-search-mcp http --gateway --port 8750 --token-file /path/to/private-mcp-token
+```
+
+仅在运行此服务的主机上完成 Grok 登录。网关使用独立 Bearer 凭据引用、`http://127.0.0.1:8750/mcp` 和 `x_search` 白名单。回环地址仅限相同网络命名空间；异机应使用经批准的私网或 HTTPS 入口，不要直接开放监听端口。所有调用共用一个账号，只授权个人工作区。
+
+多人版可用 `x-search-mcp-hosted --gateway`，继续使用现有 MCP OAuth 和用户独立的 xAI API Key，不共用个人版的 Grok 登录。
+
+个人兼容模式采用无状态 HTTP，不提供预览资源、交互登录或 Events。遇到上游 429 不在请求内重试，同一监听器按 `Retry-After` 共享冷却时间（缺省 30 秒），返回 `retry_after_ms`，不缓存查询或结果。默认搜索总预算 `X_SEARCH_DEADLINE_MS=90000`，建议网关调用预算 105 秒、客户端至少 120 秒。若网关只能等待 30 秒，可把搜索预算调为 25000 毫秒。
 
 ## 凭证配置
 

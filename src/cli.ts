@@ -27,6 +27,7 @@ HTTP options:
   --token-file <file>       Private file containing the single-account HTTP bearer token
   --allowed-host <hostname> Allow an additional single-account Host hostname; repeatable, no ports
   --allowed-origin <url>    Allow an exact browser origin; repeatable
+  --gateway                Serve x_search over HTTP for 2025-11-25 and 2026-07-28 clients
   --interactive-login       Enable Grok elicitation for a personal loopback listener
   --events                 Serve durable MCP Events polling and run configured watches on loopback
 
@@ -39,7 +40,8 @@ X_SEARCH_HTTP_PATH, X_SEARCH_HTTP_ALLOWED_HOSTS, X_SEARCH_HTTP_ALLOWED_ORIGINS.`
   if (command === 'http' || command === '--http') {
     const args = argv.slice(1);
     const service = await startPersonalHttp({
-      ...loadHttpOptions(args.filter(argument => argument !== '--interactive-login' && argument !== '--events')),
+      ...loadHttpOptions(args.filter(argument => !['--gateway', '--interactive-login', '--events'].includes(argument))),
+      gateway: args.includes('--gateway'),
       interactiveLogin: args.includes('--interactive-login'),
       eventsDatabase: args.includes('--events') ? (await import('./watch-store.js')).watchDatabasePath() : undefined,
     });

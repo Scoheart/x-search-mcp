@@ -15,6 +15,7 @@ const endpoint = 'https://api.x.ai/v1/responses';
 export interface ExecuteSearchOptions {
   signal?: AbortSignal;
   authMode?: AuthMode;
+  retryRateLimit?: boolean;
   resolveApiKey?: () => Promise<string>;
   trackCleanup?: (task: Promise<unknown>) => void;
 }
@@ -119,7 +120,7 @@ export async function executeSearch(rawParams: unknown, options: ExecuteSearchOp
           }
           throw retryError;
         }
-      } else if (!managed && error.status === 429 && error.retryAfterMs !== undefined
+      } else if (!managed && options.retryRateLimit !== false && error.status === 429 && error.retryAfterMs !== undefined
         && error.retryAfterMs < deadline - performance.now()) {
         if (error.retryAfterMs > 0) await delay(error.retryAfterMs, undefined, { signal });
         response = await post(credential);

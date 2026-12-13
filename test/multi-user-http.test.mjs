@@ -52,7 +52,7 @@ async function token(sub, options = {}) {
     .setExpirationTime(options.exp ?? '10m').sign(secret.privateKey);
 }
 
-async function setup(t) {
+async function setup(t, gateway = false) {
   assert.equal(typeof app.startMultiUserHttp, 'function', 'managed HTTP startup is missing');
   const dir = await mkdtemp(path.join(tmpdir(), 'x-search-users-'));
   const wrap = path.join(dir, 'wrap');
@@ -79,7 +79,7 @@ async function setup(t) {
     await rm(dir, { recursive: true, force: true });
   });
   const options = {
-    publicUrl, issuer, jwksUri, scope: 'x-search', allowedSubjects: ['alice', 'bob'],
+    gateway, publicUrl, issuer, jwksUri, scope: 'x-search', allowedSubjects: ['alice', 'bob'],
     settings: { clientId, clientSecret },
     identityFetch: async (url, init) => {
       switch (String(url)) {
@@ -153,16 +153,19 @@ test('public metadata identifies the resource and each HTTP request requires a v
   await accepted.arrayBuffer();
 });
 
-test('two HTTP MCP clients use only their own xAI key and an unbound user never falls back', async t => {
-  const { url, agent, store, dir } = await setup(t);
+for (const gateway of [false, true]) test(`MCP OAuth isolates user bindings and never falls back (gateway: ${gateway})`, async t => {
+  const { url, agent, store, dir } = await setup(t, gateway);
+  assert.equal((await discovery(url)).status, 401);
   await Promise.all([store.bind({ issuer, subject: 'alice' }, aliceKey), store.bind({ issuer, subject: 'bob' }, bobKey)]);
   const users = ['alice', 'bob'];
   const connections = await Promise.all(users.map(async (user, index) => {
-    const client = new Client({ name: user, version: '1' }, modern);
+    const legacy = gateway && index === 0;
+    const client = new Client({ name: user, version: '1' }, legacy ? { versionNegotiation: { mode: 'legacy' } } : modern);
     t.after(() => client.close());
     await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: {
       headers: { Authorization: `Bearer ${await token(user)}`, 'x-user-id': users[1-index] },
     } }));
+    assert.equal(client.getNegotiatedProtocolVersion(), legacy ? '2025-11-25' : '2026-07-28');
     return client;
   }));
   const pool = agent.get('https://api.x.ai');

@@ -24,7 +24,7 @@ function readClientSecret(file: string): string {
 export function loadMultiUserOptions(args: string[], env: NodeJS.ProcessEnv = process.env) {
   const dev = args.includes('--dev-local-key');
   const { host, port, path, allowedHosts, allowedOrigins, tokenFile } = parseHttpOptions(
-    args.filter(argument => argument !== '--dev-local-key'), env,
+    args.filter(argument => argument !== '--dev-local-key' && argument !== '--gateway'), env,
   );
   if (tokenFile) throw new Error('--token-file applies only to single-account HTTP');
   if (allowedHosts.length) throw new Error('Managed HTTP derives the allowed public host from X_SEARCH_MULTI_USER_PUBLIC_URL');
@@ -40,7 +40,7 @@ export function loadMultiUserOptions(args: string[], env: NodeJS.ProcessEnv = pr
   }
   const options: MultiUserOptions = {
     publicUrl: publicUrl.href,
-    host, port, allowedOrigins,
+    host, port, allowedOrigins, gateway: args.includes('--gateway'),
     issuer: required('ISSUER'),
     jwksUri: required('JWKS_URL'),
     scope: env[prefix + 'SCOPE']?.trim() || 'openid',
@@ -88,6 +88,7 @@ Serve X Search over HTTP with per-user MCP OAuth and encrypted xAI API key bindi
   --port <number>        Listen port (default: 8000)
   --path <path>          Match the path in X_SEARCH_MULTI_USER_PUBLIC_URL
   --allowed-origin <url> Allow an additional exact browser origin
+  --gateway              Accept MCP 2025-11-25 and 2026-07-28 with the same OAuth checks
   --dev-local-key        Use a private local wrapping key for development
 
 Set X_SEARCH_MULTI_USER_* credentials and listener settings as described in the hosted package's dist/multi-user.md.`);

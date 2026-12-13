@@ -6,7 +6,7 @@ Search public X posts with Grok, review the original sources, and watch for new 
 
 ## Install and choose credentials
 
-Requires **Node.js 22.19 or later** and a client that supports **MCP 2026-07-28**. Use the official npm registry if your default mirror is behind.
+Requires **Node.js 22.19 or later** and, by default, a client that supports **MCP 2026-07-28**. Use the official npm registry if your default mirror is behind.
 
 ```sh
 npm install --global --registry=https://registry.npmjs.org/ @scoheart/x-search-mcp
@@ -87,9 +87,13 @@ For API key access, change `X_SEARCH_AUTH_MODE` to `api_key` and add `XAI_API_KE
 
 On Windows, set `command` to `cmd.exe` and use `["/d", "/c", "npx", "--yes", "--registry=https://registry.npmjs.org/", "@scoheart/x-search-mcp", "--stdio"]` for `args`.
 
+## Personal gateway upstream
+
+For a gateway using MCP 2025-11-25, start a separate listener with `x-search-mcp http --gateway --token-file /path/to/private-token --port 8750`. This opt-in mode accepts both 2025-11-25 and 2026-07-28 over stateless Streamable HTTP and exposes `x_search`, without UI resources, interactive login or Events. Keep the listener private, bind the bearer credential to its origin and restrict access to your personal workspace. All calls use the host account. Set the gateway timeout above `X_SEARCH_DEADLINE_MS` (90 seconds by default).
+
 ## Shared HTTP
 
-Use the separate `x-search-mcp-hosted` command to run a shared deployment with an MCP OAuth issuer and encrypted per-user xAI API key bindings. Add the operator's HTTPS MCP URL to your client and sign in. Open `/settings` with the same identity to bind your xAI API key. [Hosted installation and configuration](./docs/multi-user.md)
+Use the separate `x-search-mcp-hosted` command to run a shared deployment with an MCP OAuth issuer and encrypted per-user xAI API key bindings. For a gateway using MCP 2025-11-25, add `--gateway` to the hosted command. The same MCP OAuth checks and per-user key bindings apply to both protocol versions. Add the operator's HTTPS MCP URL to your client and sign in. Open `/settings` with the same identity to bind your xAI API key. [Hosted installation and configuration](./docs/multi-user.md)
 
 ## Sources, Apps and Events
 
